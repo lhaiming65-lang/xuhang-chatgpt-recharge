@@ -1,3 +1,4 @@
+import { loginTestAdmin } from "./auth-helper.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { randomBytes, createHash } from "node:crypto";
@@ -29,7 +30,7 @@ async function testVerifier({phase}) {
 async function prepareBaseline(env,id) {
   env.verifySubscription=testVerifier;
   const response=await handleApi(new Request("https://shop.test/api/admin/baseline",{
-    method:"POST",headers:{"Content-Type":"application/json",Authorization:"Bearer "+env.ADMIN_TOKEN},body:JSON.stringify({id})
+    method:"POST",headers:{"Content-Type":"application/json",Authorization:"Bearer "+env.testAdminToken},body:JSON.stringify({id})
   }),env);
   assert.equal(response.status,200);
   assert.equal((await response.json()).order.baselineReady,true);
@@ -38,12 +39,13 @@ async function prepareBaseline(env,id) {
 test("发卡、并发核销、进度查询和持久化", async t => {
   const dir = mkdtempSync(join(tmpdir(), "recharge-test-"));
   const filename = join(dir, "orders.sqlite");
-  const env = { DB: openDatabase(filename), ADMIN_TOKEN: randomBytes(32).toString("hex"), SESSION_ENCRYPTION_KEY: randomBytes(32).toString("hex") };
+  const env = { DB: openDatabase(filename), SESSION_ENCRYPTION_KEY: randomBytes(32).toString("hex") };
   env.verifySubscription = testVerifier;
+  await loginTestAdmin(env);
   t.after(() => { env.DB.close(); rmSync(dir, { recursive: true, force: true }); });
   async function post(path, data, { admin, origin } = {}) {
     const headers = { "Content-Type": "application/json" };
-    if (admin) headers.Authorization = "Bearer " + env.ADMIN_TOKEN;
+    if (admin) headers.Authorization = "Bearer " + env.testAdminToken;
     if (origin) headers.Origin = origin;
     const response = await dispatch(new Request("https://shop.test/api/" + path, {
       method: "POST", headers, body: JSON.stringify(data)
@@ -116,17 +118,18 @@ test("历史库升级、登录信息解析和凭据的有效期与绑定", async
   );
   legacy.exec("PRAGMA user_version=1");
   legacy.close();
-  const env = { DB: openDatabase(filename), ADMIN_TOKEN: randomBytes(32).toString("hex"), SESSION_ENCRYPTION_KEY: randomBytes(32).toString("hex") };
+  const env = { DB: openDatabase(filename), SESSION_ENCRYPTION_KEY: randomBytes(32).toString("hex") };
+  await loginTestAdmin(env);
   t.after(() => { env.DB.close(); rmSync(dir, { recursive: true, force: true }); });
   async function post(path, data, admin = false) {
     const headers = { "Content-Type": "application/json" };
-    if (admin) headers.Authorization = "Bearer " + env.ADMIN_TOKEN;
+    if (admin) headers.Authorization = "Bearer " + env.testAdminToken;
     const res = await handleApi(new Request("https://shop.test/api/" + path, {
       method:"POST", headers, body:JSON.stringify(data)
     }), env);
     return { status:res.status, data:await res.json() };
   }
-  assert.equal((await env.DB.prepare("PRAGMA user_version").first()).user_version, 5);
+  assert.equal((await env.DB.prepare("PRAGMA user_version").first()).user_version, 6);
   assert.equal((await post("orders/lookup", { code:oldCode })).data.order.id, oldId);
   assert.equal((await post("orders/create", { code:oldCode, rechargeMethod:"session", email:"legacy@example.com" })).data.order.id, oldId);
   const legacyRow = (await post("admin/orders", {}, true)).data.orders[0];
@@ -172,13 +175,14 @@ test("历史库升级、登录信息解析和凭据的有效期与绑定", async
 test("账号通道加密、双通道并发核销及凭据清理", async t => {
   const dir = mkdtempSync(join(tmpdir(), "recharge-account-"));
   const env = {
-    DB: openDatabase(join(dir, "orders.sqlite")), ADMIN_TOKEN: randomBytes(32).toString("hex"),
+    DB: openDatabase(join(dir, "orders.sqlite")),
     SESSION_ENCRYPTION_KEY: randomBytes(32).toString("hex"),
   };
+  await loginTestAdmin(env);
   t.after(() => { env.DB.close(); rmSync(dir, { recursive: true, force: true }); });
   async function post(path, data, admin = false) {
     const headers = { "Content-Type": "application/json" };
-    if (admin) headers.Authorization = "Bearer " + env.ADMIN_TOKEN;
+    if (admin) headers.Authorization = "Bearer " + env.testAdminToken;
     const response = await handleApi(new Request("https://shop.test/api/" + path, {
       method: "POST", headers, body: JSON.stringify(data),
     }), env);
@@ -279,14 +283,15 @@ test("v2 历史 Token 密文升级后继续读取", async t => {
   );
   legacy.exec("PRAGMA user_version=2");
   legacy.close();
-  const env = {DB:openDatabase(filename),ADMIN_TOKEN:randomBytes(32).toString("hex"),SESSION_ENCRYPTION_KEY:keyBytes.toString("hex")};
+  const env = {DB:openDatabase(filename),SESSION_ENCRYPTION_KEY:keyBytes.toString("hex")};
+  await loginTestAdmin(env);
   t.after(() => {env.DB.close();rmSync(dir,{recursive:true,force:true});});
   const row = await env.DB.prepare("SELECT recharge_method,session_ciphertext FROM vouchers WHERE order_id=?").bind(id).first();
   assert.equal(row.recharge_method, "session");
   assert.equal(row.session_ciphertext, stored);
   await prepareBaseline(env,id);
   const response = await handleApi(new Request("https://shop.test/api/admin/credential", {
-    method:"POST",headers:{"Content-Type":"application/json",Authorization:"Bearer "+env.ADMIN_TOKEN},body:JSON.stringify({id}),
+    method:"POST",headers:{"Content-Type":"application/json",Authorization:"Bearer "+env.testAdminToken},body:JSON.stringify({id}),
   }), env);
   assert.equal(response.status, 200);
   const data = await response.json();
@@ -311,11 +316,12 @@ test("发卡永久绑定通道、历史保留与数据库防覆盖", async t => 
     .run(hash(oldAccount),"ChatGPT Pro",now,"account",oldOrderId,"old-account@example.com","completed",now,now);
   legacy.exec("PRAGMA user_version=3");
   legacy.close();
-  const env = { DB:openDatabase(filename),ADMIN_TOKEN:randomBytes(32).toString("hex"),SESSION_ENCRYPTION_KEY:randomBytes(32).toString("hex") };
+  const env = { DB:openDatabase(filename),SESSION_ENCRYPTION_KEY:randomBytes(32).toString("hex") };
+  await loginTestAdmin(env);
   t.after(() => {env.DB.close();rmSync(dir,{recursive:true,force:true});});
   async function post(path, data, admin=false) {
     const headers = {"Content-Type":"application/json"};
-    if (admin) headers.Authorization="Bearer "+env.ADMIN_TOKEN;
+    if (admin) headers.Authorization="Bearer "+env.testAdminToken;
     const response=await handleApi(new Request("https://shop.test/api/"+path,{method:"POST",headers,body:JSON.stringify(data)}),env);
     return {status:response.status,data:await response.json()};
   }

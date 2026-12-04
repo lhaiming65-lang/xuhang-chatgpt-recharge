@@ -1,16 +1,17 @@
 import http from "node:http";
 import { join } from "node:path";
 import { dispatch } from "../server/dispatch.mjs";
-import { handleApi } from "../server/api.mjs";
+import { handleApi, initializeAdmin } from "../server/api.mjs";
 import { verifySubscription } from "../server/verification.mjs";
 import { readAssets } from "./assets.mjs";
 import { openDatabase } from "./sqlite.mjs";
-import { adminKey, sessionEncryptionKey, dataDirectory, keyFile } from "./settings.mjs";
+import { adminAccount, sessionEncryptionKey, dataDirectory, adminAccountFile } from "./settings.mjs";
 import { localBucket } from "./bucket.mjs";
 
-const key = adminKey();
 const encryptionKey = sessionEncryptionKey();
 const DB = openDatabase(join(dataDirectory, "orders.sqlite"));
+const existingAdmin = await DB.prepare("SELECT username FROM administrators WHERE id='root'").first();
+if (!existingAdmin) await initializeAdmin({ DB }, adminAccount());
 const BUCKET = localBucket(join(dataDirectory, "evidence"));
 const port = Number(process.env.PORT || 8787);
 const base = "http://127.0.0.1:" + port;
@@ -35,7 +36,7 @@ const server = http.createServer(async (incoming, outgoing) => {
     });
     const assets = new URL(request.url).pathname.startsWith("/api/") ? {} : await readAssets();
     const result = await dispatch(request, {
-      DB, BUCKET, verifySubscription, ADMIN_TOKEN: key, SESSION_ENCRYPTION_KEY: encryptionKey
+      DB, BUCKET, verifySubscription, SESSION_ENCRYPTION_KEY: encryptionKey
     }, handleApi, assets);
     outgoing.writeHead(result.status, Object.fromEntries(result.headers));
     outgoing.end(Buffer.from(await result.arrayBuffer()));
@@ -48,6 +49,6 @@ server.listen(port, "127.0.0.1", () => {
   console.log("充值中心 " + base + "/");
   console.log("管理后台 " + base + "/admin");
   console.log("供应商工作台 " + base + "/supplier");
-  if (!process.env.ADMIN_TOKEN) console.log("管理员密钥文件 " + keyFile);
+  if (!process.env.ADMIN_USERNAME) console.log("管理员初始账号文件 " + adminAccountFile);
 });
 process.on("SIGINT", () => server.close(() => { DB.close(); process.exit(0); }));

@@ -1,3 +1,4 @@
+import { loginTestAdmin } from "./auth-helper.mjs";
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import {randomBytes} from "node:crypto";
@@ -6,10 +7,11 @@ import {handleApi} from "../server/api.mjs";
 
 test("供应商身份、独占领取、凭据隔离、交付截图和订阅核验",async t=>{
   const objects=new Map();
-  const env={DB:openDatabase(":memory:"),ADMIN_TOKEN:randomBytes(32).toString("hex"),SESSION_ENCRYPTION_KEY:randomBytes(32).toString("hex"),
+  const env={DB:openDatabase(":memory:"),SESSION_ENCRYPTION_KEY:randomBytes(32).toString("hex"),
     BUCKET:{put:async(key,body,meta)=>objects.set(key,{body,...meta}),get:async key=>objects.get(key),delete:async key=>objects.delete(key)}};
+  await loginTestAdmin(env);
   t.after(()=>env.DB.close());
-  async function request(path,data,token=env.ADMIN_TOKEN,options={}) {
+  async function request(path,data,token=env.testAdminToken,options={}) {
     const headers={"Content-Type":options.image?"image/png":"application/json"};
     if(token) headers.Authorization="Bearer "+token;
     const res=await handleApi(new Request("https://shop.test/api/"+path,{method:options.method||"POST",headers,

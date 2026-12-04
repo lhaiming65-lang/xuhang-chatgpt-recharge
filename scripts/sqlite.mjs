@@ -26,7 +26,11 @@ export function openDatabase(filename) {
     if (version < 5) {
       connection.exec(readFileSync(new URL("../server/005_supplier.sql", import.meta.url), "utf8"));
       connection.exec("PRAGMA user_version = 5");
-    } else if (version !== 5) {
+    }
+    if (version < 6) {
+      connection.exec(readFileSync(new URL("../server/006_admin.sql", import.meta.url), "utf8"));
+      connection.exec("PRAGMA user_version = 6");
+    } else if (version !== 6) {
       throw new Error("数据库版本高于程序支持的版本");
     }
     connection.exec("COMMIT");

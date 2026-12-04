@@ -52,6 +52,8 @@
     if (field("credential-dialog").open) field("credential-dialog").close();
     if (field("confirm-dialog").open) field("confirm-dialog").close();
     field("login-form").reset();
+    field("username").value = "";
+    field("access-key").value = "";
     if (!supplierMode) {
       field("issue-form").reset();
       field("codes").value = "";
@@ -75,13 +77,13 @@
     if (!supplierMode) feedback("issue-feedback");
     feedback("orders-feedback");
     feedback("login-feedback", message, Boolean(message));
-    field("access-key").focus();
+    field("username").focus();
   }
 
-  async function post(path, payload, key = bearer) {
+  async function post(path, payload, token = bearer) {
     const response = await fetch("/api/admin/" + path, {
       method: "POST",
-      headers: { "Content-Type": "application/json", Authorization: "Bearer " + key },
+      headers: { "Content-Type": "application/json", Authorization: "Bearer " + token },
       body: JSON.stringify(payload),
       cache: "no-store",
       redirect: "error",
@@ -90,7 +92,7 @@
     });
     const result = await response.json().catch(() => ({}));
     if (!response.ok) {
-      if (response.status === 401 && bearer && bearer === key) clearSession("运营密钥已失效，请重新登录。");
+      if (response.status === 401 && bearer && bearer === token) clearSession("登录会话已失效，请重新登录。");
       throw new Error(result.error || "操作暂时无法完成，请稍后重试。");
     }
     return result;
@@ -481,25 +483,35 @@
 
   field("login-form").addEventListener("submit", async (event) => {
     event.preventDefault();
-    let key = field("access-key").value;
-    if (!key) return feedback("login-feedback", "请输入运营密钥。", true);
+    const username = field("username").value.trim();
+    const password = field("access-key").value;
+    if (!username || !password) return feedback("login-feedback", "请输入用户名和密码。", true);
     const attempt = ++generation;
+    const expectedRole = supplierMode ? "supplier" : "root";
+    let token = "";
     field("login").disabled = true;
-    feedback("login-feedback", "正在验证运营密钥…");
+    feedback("login-feedback", "正在登录…");
     try {
-      if (supplierMode) {
-        const response = await fetch("/api/supplier/login", { method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({username:field("username").value.trim(),password:key}), signal:AbortSignal.timeout(20000) });
-        const login = await response.json();
-        if (!response.ok) throw new Error(login.error || "登录失败");
-        key = login.token;
-        if (attempt === generation) field("identity").textContent = login.supplier?.name || "供应商工作台";
-      } else key = key.trim();
-      const data = await post("orders", { limit: 20, scope:orderScope }, key);
+      const response = await fetch(supplierMode ? "/api/supplier/login" : "/api/admin/login", {
+        method:"POST", headers:{"Content-Type":"application/json"},
+        body:JSON.stringify({username,password}), cache:"no-store", redirect:"error",
+        credentials:"same-origin", signal:AbortSignal.timeout(20000)
+      });
+      const login = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(login.error || "登录失败，请核对用户名和密码。");
+      if (typeof login.token !== "string" || !login.token) throw new Error("登录服务响应异常。");
+      token = login.token;
+      if (attempt !== generation) return;
+      if (login.role !== expectedRole) throw new Error("请使用此入口对应的登录身份。");
+      const identity = await post("me", {}, token);
+      if (attempt !== generation) return;
+      if (identity.role !== expectedRole) throw new Error("请使用此入口对应的登录身份。");
+      const data = await post("orders", { limit: 20, scope:orderScope }, token);
       if (attempt !== generation) return;
       if (!Array.isArray(data.orders)) throw new Error("订单服务响应异常。");
-      if (data.role !== (supplierMode ? "supplier" : "root")) throw new Error("请使用此入口对应的登录身份。");
-      bearer = key;
-      field("access-key").value = "";
+      if (data.role !== expectedRole) throw new Error("请使用此入口对应的登录身份。");
+      bearer = token;
+      field("identity").textContent = identity.name || (supplierMode ? "供应商工作台" : "超级管理员");
       render(data);
       orderFingerprint = JSON.stringify(data.orders);
       updateMetrics(data.counts);
@@ -512,11 +524,15 @@
     } catch (error) {
       if (attempt === generation) feedback("login-feedback", errorText(error), true);
     } finally {
-      if (attempt === generation) field("login").disabled = false;
+      if (token && token !== bearer) post("logout", {}, token).catch(() => {});
+      if (attempt === generation) {
+        field("access-key").value = "";
+        field("login").disabled = false;
+      }
     }
   });
 
-  field("logout").addEventListener("click", () => { const key = bearer; clearSession(); if (supplierMode) post("logout", {}, key).catch(() => {}); });
+  field("logout").addEventListener("click", () => { const token = bearer; clearSession(); if (token) post("logout", {}, token).catch(() => {}); });
   field("filter").addEventListener("change", () => loadOrders([null]));
   field("method-filter").addEventListener("change", () => loadOrders([null]));
   field("reload").addEventListener("click", () => loadOrders());

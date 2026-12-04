@@ -52,6 +52,7 @@ function createPage(role = "supplier") {
   let delayCredential = false;
   let issuedResolver;
   let responseRole = role;
+  let loginError = "";
   const requests = [];
   const order = {
     id: "GPT-SYNTHETIC", email: "synthetic@example.com", plan: "ChatGPT Plus",
@@ -70,10 +71,13 @@ function createPage(role = "supplier") {
     navigator: { clipboard: { writeText: async () => {} } },
     async fetch(url, options) {
       const data = typeof options.body === "string" ? JSON.parse(options.body) : null;
-      requests.push({ url, data });
+      requests.push({ url, data, authorization: options.headers?.Authorization });
       let result;
       if (url.endsWith("/login")) {
-        result = { token: "synthetic-supplier-token", supplier: { name: "测试供应商" }, role: "supplier" };
+        if (loginError) return { ok: false, status: 401, json: async () => ({ error: loginError }) };
+        result = { token: "synthetic-" + role + "-token", supplier: { name: "测试供应商" }, name: "超级管理员", role };
+      } else if (url.endsWith("/me")) {
+        result = { role: responseRole, name: responseRole === "root" ? "超级管理员" : "测试供应商" };
       } else if (url.endsWith("/suppliers")) {
         result = { suppliers: [] };
       } else if (url.endsWith("/vouchers")) {
@@ -104,12 +108,13 @@ function createPage(role = "supplier") {
     fields, order, requests, document, window, timers,
     button: text => find(fields.orders, text),
     setRole: value => { responseRole = value; },
+    setLoginError: value => { loginError = value; },
     delayCredential: () => { delayCredential = true; },
     finishCredential: () => { delayCredential = false; credentialResolver(credential); },
     finishIssuance: result => issuedResolver(result),
-    async login() {
-      if (fields.username) fields.username.value = "synthetic-supplier";
-      fields["access-key"].value = "synthetic-login-secret";
+    async login(username = "synthetic-" + role, password = "synthetic-login-secret") {
+      fields.username.value = username;
+      fields["access-key"].value = password;
       await fields["login-form"].fire("submit");
     },
   };
@@ -160,6 +165,8 @@ test("管理员入口拒绝供应商身份，发卡结果与实际返回通道�
   page.setRole("supplier");
   await page.login();
   assert.match(page.fields["login-feedback"].textContent, /登录身份/);
+  assert.equal(page.requests.filter(request => request.url.endsWith("/orders")).length, 0, "me 身份不匹配时不读取订单");
+  assert.equal(page.fields["access-key"].value, "", "角色检查失败后清空密码");
   page.setRole("root");
   await page.login();
   page.fields["issue-method"].value = "";
@@ -174,6 +181,33 @@ test("管理员入口拒绝供应商身份，发卡结果与实际返回通道�
   page.finishIssuance({ rechargeMethod: "session", plan: "ChatGPT Plus", codes: ["synthetic-one", "synthetic-two"] });
   await issuing;
   assert.match(page.fields["codes-summary"].textContent, /Session 充值.*ChatGPT Plus.*2 张/);
+});
+
+test("超级管理员通过账号密码获取会话，后续请求与退出只使用令牌", async () => {
+  const page = createPage("root");
+  const password = " synthetic-password with spaces ";
+  page.setLoginError("用户名或密码错误。");
+  await page.login(" admin ", password);
+  assert.equal(page.fields["access-key"].value, "");
+  assert.equal(page.requests.length, 1, "登录失败时不可请求受保护接口");
+  page.setLoginError("");
+  await page.login(" admin ", password);
+  const login = page.requests[1];
+  assert.equal(login.url, "/api/admin/login");
+  assert.deepEqual(login.data, { username: "admin", password });
+  assert.equal(login.authorization, undefined, "登录请求不得把密码放入 Bearer");
+  assert.equal(page.requests[2].url, "/api/admin/me");
+  assert.equal(page.requests[3].url, "/api/admin/orders");
+  assert.equal(page.fields["access-key"].value, "");
+  assert.equal(page.fields.workspace.hidden, false);
+  await page.fields.logout.fire("click");
+  assert.equal(page.fields.workspace.hidden, true);
+  assert.equal(page.fields.username.value, "");
+  assert.equal(page.requests.at(-1).url, "/api/admin/logout");
+  for (const request of page.requests.filter(request => !request.url.endsWith("/login"))) {
+    assert.equal(request.authorization, "Bearer synthetic-root-token");
+    assert(!request.authorization.includes(password));
+  }
 });
 
 test("动态验证码符合 RFC 6238 的 SHA-1 六位结果", async () => {

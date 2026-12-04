@@ -23,8 +23,9 @@
       <h1 id="login-title">超级管理员登录</h1>
       <p class="intro">管理供应商、发放卡密并查看全部订单。</p>
       <form id="login-form">
-        <label for="access-key">管理员密钥</label>
-        <input id="access-key" type="password" autocomplete="off" spellcheck="false" required>
+        <label for="username">登录用户名</label><input id="username" autocomplete="username" required maxlength="64">
+        <label for="access-key">登录密码</label>
+        <input id="access-key" type="password" autocomplete="current-password" spellcheck="false" required>
         <button id="login" class="primary" type="submit">进入后台</button>
         <p class="feedback" role="status" id="login-feedback"></p>
       </form>

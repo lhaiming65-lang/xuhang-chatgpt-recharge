@@ -5,22 +5,25 @@ import { randomBytes } from "node:crypto";
 
 export const dataDirectory = process.env.RECHARGE_DATA_DIR ||
   join(process.env.LOCALAPPDATA || join(homedir(), ".local", "share"), "XuhangRecharge");
-export const keyFile = join(dataDirectory, "admin-key.txt");
+export const adminAccountFile = join(dataDirectory, "admin-account.txt");
 
-export function adminKey() {
+export function adminAccount() {
   mkdirSync(dataDirectory, { recursive: true, mode: 0o700 });
-  if (process.env.ADMIN_TOKEN) {
-    if (process.env.ADMIN_TOKEN.length < 24) throw new Error("ADMIN_TOKEN 至少需要 24 个字符");
-    return process.env.ADMIN_TOKEN;
+  if (process.env.ADMIN_USERNAME || process.env.ADMIN_PASSWORD) {
+    if (!process.env.ADMIN_USERNAME || !process.env.ADMIN_PASSWORD) throw new Error("请同时配置 ADMIN_USERNAME 和 ADMIN_PASSWORD");
+    return { username: process.env.ADMIN_USERNAME, password: process.env.ADMIN_PASSWORD };
   }
   try {
-    writeFileSync(keyFile, randomBytes(32).toString("base64url"), { flag: "wx", mode: 0o600 });
+    const account = { username: "admin", password: randomBytes(24).toString("base64url") };
+    writeFileSync(adminAccountFile, JSON.stringify(account, null, 2) + "\n", { flag: "wx", mode: 0o600 });
   } catch (error) {
     if (error.code !== "EEXIST") throw error;
   }
-  const value = readFileSync(keyFile, "utf8").trim();
-  if (value.length < 24) throw new Error("管理员密钥文件内容不完整");
-  return value;
+  try {
+    const account = JSON.parse(readFileSync(adminAccountFile, "utf8"));
+    if (typeof account.username !== "string" || typeof account.password !== "string") throw new Error();
+    return account;
+  } catch { throw new Error("管理员账号文件内容无效，请检查 admin-account.txt"); }
 }
 
 export function sessionEncryptionKey() {

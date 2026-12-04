@@ -15,13 +15,16 @@ const ROUTES = new Set([
   "/api/admin/vouchers", "/api/admin/orders", "/api/admin/update", "/api/admin/credential",
   "/api/admin/me", "/api/admin/suppliers", "/api/admin/claim", "/api/admin/assign", "/api/admin/evidence",
   "/api/supplier/login", "/api/admin/logout",
-  "/api/admin/baseline",
+  "/api/admin/baseline", "/api/admin/login",
 ]);
-const ACTIVE_ACTOR_SQL = "(? IS NULL OR EXISTS (SELECT 1 FROM supplier_sessions ss JOIN suppliers s ON s.id=ss.supplier_id " +
-  "WHERE ss.token_hash=? AND ss.supplier_id=? AND ss.expires_at>? AND s.disabled=0 AND ss.password_version=s.password_salt))";
+const ACTIVE_ACTOR_SQL = "((?='root' AND EXISTS (SELECT 1 FROM admin_sessions ads JOIN administrators a ON a.id=ads.admin_id " +
+  "WHERE ads.token_hash=? AND ads.expires_at>? AND ads.password_version=a.password_salt)) " +
+  "OR (?='supplier' AND EXISTS (SELECT 1 FROM supplier_sessions ss JOIN suppliers s ON s.id=ss.supplier_id " +
+  "WHERE ss.token_hash=? AND ss.supplier_id=? AND ss.expires_at>? AND s.disabled=0 AND ss.password_version=s.password_salt)))";
 
 function actorSqlArgs(actor) {
-  return [actor.supplierId,actor.tokenHash||"",actor.supplierId,new Date().toISOString()];
+  const now = new Date().toISOString();
+  return [actor.role,actor.tokenHash,now,actor.role,actor.tokenHash,actor.supplierId,now];
 }
 
 class ApiError extends Error {
@@ -72,15 +75,13 @@ async function sha256(value) {
 }
 
 async function requireAdmin(request, env) {
-  if (typeof env.ADMIN_TOKEN !== "string" || env.ADMIN_TOKEN.length < 24) {
-    throw new ApiError(503, "后台管理密钥尚未配置。");
-  }
   const provided = /^Bearer ([^\s]+)$/i.exec(request.headers.get("authorization") || "")?.[1] || "";
-  const [expected, actual] = await Promise.all([sha256(env.ADMIN_TOKEN), sha256(provided)]);
-  let diff = 0;
-  for (let i = 0; i < expected.length; i++) diff |= expected[i] ^ actual[i];
-  if (diff === 0) return { role:"root",supplierId:null,name:"超级管理员" };
-  const tokenHash = Array.from(actual, n => n.toString(16).padStart(2,"0")).join("");
+  const tokenHash = Array.from(await sha256(provided), n => n.toString(16).padStart(2,"0")).join("");
+  const adminSession = await env.DB.prepare(
+    "SELECT administrators.id FROM admin_sessions JOIN administrators ON administrators.id=admin_sessions.admin_id " +
+    "WHERE token_hash=? AND expires_at>? AND password_version=administrators.password_salt"
+  ).bind(tokenHash,new Date().toISOString()).first();
+  if (adminSession) return { role:"root",supplierId:null,name:"超级管理员",tokenHash };
   const session = await env.DB.prepare(
     "SELECT suppliers.id,suppliers.name FROM supplier_sessions JOIN suppliers ON suppliers.id=supplier_sessions.supplier_id " +
     "WHERE token_hash=? AND expires_at>? AND disabled=0 AND password_version=suppliers.password_salt"
@@ -94,11 +95,7 @@ function requireRoot(actor) {
 }
 
 async function actorActive(env, actor) {
-  if (actor.role === "root") return true;
-  const session = await env.DB.prepare(
-    "SELECT suppliers.id FROM supplier_sessions JOIN suppliers ON suppliers.id=supplier_sessions.supplier_id " +
-    "WHERE token_hash=? AND supplier_id=? AND expires_at>? AND disabled=0 AND password_version=suppliers.password_salt"
-  ).bind(actor.tokenHash, actor.supplierId, new Date().toISOString()).first();
+  const session = await env.DB.prepare("SELECT 1 AS active WHERE " + ACTIVE_ACTOR_SQL).bind(...actorSqlArgs(actor)).first();
   return Boolean(session);
 }
 
@@ -117,21 +114,60 @@ function supplierPassword(password) {
   return password;
 }
 
-async function supplierLogin(env, data, request) {
-  const username = typeof data.username === "string" ? data.username.trim().toLowerCase() : "";
-  const password = typeof data.password === "string" ? data.password : "";
-  if (!/^[a-z0-9_.-]{3,64}$/.test(username) || !password || password.length > 128) throw new ApiError(401,"用户名或密码不正确。");
+export async function initializeAdmin(env, {username, password} = {}) {
+  if (!env.DB) throw new ApiError(503, "数据库暂未连接。");
+  const existing = await env.DB.prepare("SELECT username FROM administrators WHERE id='root'").first();
+  if (existing) return {created:false,username:existing.username};
+  const normalized = typeof username === "string" ? username.trim().toLowerCase() : "";
+  if (!/^[a-z0-9_.-]{3,64}$/.test(normalized) || typeof password !== "string" || password.length < 10 || password.length > 128) {
+    throw new ApiError(503, "管理员账号尚未配置，请设置管理员用户名和 10 至 128 位密码。");
+  }
+  const salt = base64(crypto.getRandomValues(new Uint8Array(16)));
+  const hash = await passwordHash(password,salt);
+  const created = await env.DB.prepare(
+    "INSERT INTO administrators(id,username,password_hash,password_salt,created_at) VALUES ('root',?,?,?,?) " +
+    "ON CONFLICT(id) DO NOTHING RETURNING username"
+  ).bind(normalized,hash,salt,new Date().toISOString()).first();
+  const persisted = created || await env.DB.prepare("SELECT username FROM administrators WHERE id='root'").first();
+  return {created:Boolean(created),username:persisted.username};
+}
+
+async function limitLoginAttempts(env, request, username, namespace) {
   const now = new Date().toISOString();
   const reset = new Date(Date.now()+15*60*1000).toISOString();
-  const keys = ["user:"+username,"ip:"+(request.headers.get("cf-connecting-ip")||"local")];
-  for (const key of keys) {
+  const keys = [namespace+"user:"+username,namespace+"ip:"+(request.headers.get("cf-connecting-ip")||"local")];
+  for (const [index,key] of keys.entries()) {
     const attempt = await env.DB.prepare(
       "INSERT INTO supplier_login_attempts(key,attempts,reset_at) VALUES (?,1,?) " +
       "ON CONFLICT(key) DO UPDATE SET attempts=CASE WHEN reset_at<=? THEN 1 ELSE attempts+1 END, " +
       "reset_at=CASE WHEN reset_at<=? THEN excluded.reset_at ELSE reset_at END RETURNING attempts"
     ).bind(key,reset,now,now).first();
-    if (attempt.attempts > (key.startsWith("user:")?10:60)) throw new ApiError(429,"登录尝试过多，请 15 分钟后重试。");
+    if (attempt.attempts > (index===0?10:60)) throw new ApiError(429,"登录尝试过多，请 15 分钟后重试。");
   }
+}
+
+async function adminLogin(env, data, request) {
+  await initializeAdmin(env,{username:env.ADMIN_USERNAME,password:env.ADMIN_PASSWORD});
+  const username = typeof data.username === "string" ? data.username.trim().toLowerCase() : "";
+  const password = typeof data.password === "string" ? data.password : "";
+  if (!/^[a-z0-9_.-]{3,64}$/.test(username) || !password || password.length > 128) throw new ApiError(401,"用户名或密码不正确。");
+  await limitLoginAttempts(env,request,username,"admin:");
+  const admin = await env.DB.prepare("SELECT * FROM administrators WHERE id='root'").first();
+  const actual = await passwordHash(password,admin.password_salt);
+  if (username!==admin.username || actual!==admin.password_hash) throw new ApiError(401,"用户名或密码不正确。");
+  const token = "admin_"+base64(crypto.getRandomValues(new Uint8Array(32))).replaceAll("+","-").replaceAll("/","_").replaceAll("=","");
+  const hash = Array.from(await sha256(token),n=>n.toString(16).padStart(2,"0")).join("");
+  const expiresAt = new Date(Date.now()+8*60*60*1000).toISOString();
+  await env.DB.prepare("INSERT INTO admin_sessions(token_hash,admin_id,password_version,expires_at) VALUES (?,'root',?,?)")
+    .bind(hash,admin.password_salt,expiresAt).run();
+  return {token,expiresAt,role:"root",name:"超级管理员"};
+}
+
+async function supplierLogin(env, data, request) {
+  const username = typeof data.username === "string" ? data.username.trim().toLowerCase() : "";
+  const password = typeof data.password === "string" ? data.password : "";
+  if (!/^[a-z0-9_.-]{3,64}$/.test(username) || !password || password.length > 128) throw new ApiError(401,"用户名或密码不正确。");
+  await limitLoginAttempts(env,request,username,"supplier:");
   const supplier = await env.DB.prepare("SELECT * FROM suppliers WHERE username=?").bind(username).first();
   const actual = await passwordHash(password,supplier?.password_salt||"unregistered-supplier-salt");
   if (!supplier || supplier.disabled || actual !== supplier.password_hash) throw new ApiError(401,"用户名或密码不正确。");
@@ -665,16 +701,18 @@ export async function handleApi(request, env) {
     if (!ROUTES.has(path)) throw new ApiError(404, "接口不存在。");
     if (request.method !== "POST" && !(path==="/api/admin/evidence" && request.method==="GET")) throw new ApiError(405, "请使用 POST 提交。");
     if (!env.DB) throw new ApiError(503, "数据库暂未连接，请稍后重试。");
-    const actor=path.startsWith("/api/admin/")?await requireAdmin(request,env):null;
+    const actor=path.startsWith("/api/admin/") && path!=="/api/admin/login"?await requireAdmin(request,env):null;
     if(path==="/api/admin/evidence") return await evidence(env,request,actor);
     const data = await readData(request);
     await env.DB.prepare(
       "UPDATE vouchers SET session_ciphertext=NULL,session_expires_at=NULL WHERE session_expires_at<=?"
     ).bind(new Date().toISOString()).run();
     if(path==="/api/supplier/login") return response(await supplierLogin(env,data,request));
+    if(path==="/api/admin/login") return response(await adminLogin(env,data,request));
     if(path==="/api/admin/me") return response({role:actor.role,supplierId:actor.supplierId,name:actor.name});
     if(path==="/api/admin/logout") {
-      if(actor.tokenHash) await env.DB.prepare("DELETE FROM supplier_sessions WHERE token_hash=?").bind(actor.tokenHash).run();
+      const sessions = actor.role === "root" ? "admin_sessions" : "supplier_sessions";
+      await env.DB.prepare("DELETE FROM " + sessions + " WHERE token_hash=?").bind(actor.tokenHash).run();
       return response({ok:true});
     }
     if(path==="/api/admin/suppliers") return response(await manageSuppliers(env,data,actor));

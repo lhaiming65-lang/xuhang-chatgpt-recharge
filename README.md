@@ -14,7 +14,7 @@ node scripts/local.mjs
 
 ## 发放第一张卡密
 
-1. 在后台输入运营密钥。Windows 本机默认密钥文件为 `%LOCALAPPDATA%\XuhangRecharge\admin-key.txt`。启动时会显示实际路径。密钥只供商家使用。
+1. 在超级管理员后台输入用户名和密码。本机首次启动自动创建用户名 `admin` 和随机密码，保存在 `%LOCALAPPDATA%\XuhangRecharge\admin-account.txt`，启动时会显示文件路径。文件中 `username` 是用户名，`password` 是密码。账号只供管理员使用，旧 `admin-key.txt` 不再用于登录。
 2. 明确选择充值渠道、Plus 或 Pro 套餐及发卡数量，再点击「生成卡密」。生成结果显示这批卡密的固定渠道和套餐，请复制并保存。数据库仅保存卡密摘要，完整卡密只在发放时显示。
 3. Session 充值沿用卡密和登录信息表单。客户先登录目标账号，再点击「获取登录信息」复制会话页内容。支持包含 accessToken 与 user.email 的完整 JSON，也支持带邮箱声明的 JWT Token。
 4. 上号充值先验证卡密，再填写 ChatGPT 账号邮箱、密码和用于生成验证码的 2FA 密钥。2FA 输入支持 Base32 密钥，系统规范化大小写、空格和连字符。密码按客户原样保存，保留首尾空格。
@@ -39,7 +39,7 @@ Session 订单保存本次处理所需的 accessToken，上号订单保存账号
 
 凭据最多可读取 24 小时，若已知 Token 更早到期则采用其到期时间。过期后读取接口立即拒绝访问，下次 API 请求清除过期密文。订单完成时立即清除密文。闲置服务中的过期密文随下次访问清理。
 
-供应商密码保存为随机盐 PBKDF2 摘要，登录令牌仅保存在当前页面内存，服务端只保存摘要，有效期 8 小时。禁用或重置密码会撤销既有会话。超级管理员沿用本机运营密钥。两种角色的权限均由服务器校验。
+超级管理员和供应商均使用用户名、密码登录，数据库只保存随机盐 PBKDF2 密码摘要。登录令牌仅保存在当前页面内存，服务端只保存摘要，有效期 8 小时，退出后立即失效。供应商被禁用或重置密码时，既有会话也会撤销。两种角色的权限均由服务器校验。
 
 ## 订阅核验与交付截图
 
@@ -51,11 +51,13 @@ Session 查询使用用户指定的 https://cat.freespaces.app/ 页面所调用�
 
 ## 运行数据与部署
 
-本机订单数据库为 `%LOCALAPPDATA%\XuhangRecharge\orders.sqlite`，截图存放在同目录下 `evidence` 文件夹。运维备份时先关闭本机服务，再复制整个数据目录。可设置 `RECHARGE_DATA_DIR` 切换本机数据目录。可设置 `ADMIN_TOKEN` 使用自己的高强度密钥（至少 24 个字符）。
+本机订单数据库为 `%LOCALAPPDATA%\XuhangRecharge\orders.sqlite`，截图存放在同目录下 `evidence` 文件夹。运维备份时先关闭本机服务，再复制整个数据目录。可设置 `RECHARGE_DATA_DIR` 切换本机数据目录。
+
+初始化新数据库时可同时设置 `ADMIN_USERNAME` 与 `ADMIN_PASSWORD`，指定管理员账号。用户名支持 3 至 64 位字母、数字、下划线、点或连字符，密码需要 10 至 128 个字符。未配置时本机会生成 `admin-account.txt`。这些值仅用于首次初始化，重启程序、修改环境变量或初始账号文件不会覆盖数据库中的现有账号。账号文件含初始明文密码，应放在管理员可访问的目录；它不会进入源码或构建包。`ADMIN_TOKEN` 已停用。
 
 本机加密密钥为同一目录下的 `session-encryption-key.txt`，运维备份需同时保存它。可设置 `SESSION_ENCRYPTION_KEY` 使用自己的 32 字节密钥，以 64 位十六进制字符串提供。替换密钥会使既有密文无法解密。
 
-托管版本使用 D1 绑定 `DB`、私有 R2 绑定 `BUCKET`、服务端秘密 `ADMIN_TOKEN` 和 `SESSION_ENCRYPTION_KEY`，并使用随构建产出的追加式 SQL 迁移。本地 SQLite 与托管数据库相互独立，请在消费者实际使用的站点发卡。
+托管版本使用 D1 绑定 `DB`、私有 R2 绑定 `BUCKET`、服务端秘密 `SESSION_ENCRYPTION_KEY`，并使用随构建产出的追加式 SQL 迁移。首次升级为账号密码登录时，需在托管运行环境同时配置 `ADMIN_USERNAME` 与秘密 `ADMIN_PASSWORD`，登录接口据此初始化管理员，再校验用户提交的账号密码；未配置时不会开放注册或回退到密钥登录。本地 SQLite 与托管数据库相互独立，请在消费者实际使用的站点发卡。
 
 ```powershell
 node --test
