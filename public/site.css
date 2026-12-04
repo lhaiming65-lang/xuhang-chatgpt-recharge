@@ -10,7 +10,7 @@
 }
 * { box-sizing: border-box; }
 body { margin: 0; min-height: 100svh; display: flex; flex-direction: column; }
-button, input { font: inherit; }
+button, input, textarea { font: inherit; }
 button, a { -webkit-tap-highlight-color: transparent; }
 button { cursor: pointer; }
 a { color: inherit; text-decoration: none; }
@@ -70,12 +70,22 @@ h2 { color: var(--ink); font-size: 1.32rem; letter-spacing: -.04em; line-height:
 #form-content { margin-top: 24px; }
 .recharge-field + .recharge-field { margin-top: 22px; }
 .number-label { display: flex; align-items: center; gap: 9px; }
-.number-label span { width: 23px; height: 23px; display: grid; place-items: center; flex: none; border-radius: 8px; background: #e6edff; color: #2e57c7; font-size: .79rem; font-weight: 700; }
+.number-label span { width: 23px; height: 23px; display: grid; place-items: center; flex: none; border-radius: 50%; background: #2f6bfa; color: #fff; box-shadow: 0 2px 6px #315ce330; font-size: .79rem; font-weight: 700; }
 .recharge-field .field { min-height: 51px; background: #f0f5ff; border-color: #c7d8f3; }
 .recharge-field .field:focus-within { border-color: #416ced; background: #f6f9ff; }
-.account-link { display: inline-flex; align-items: center; min-height: 34px; margin-top: 10px; padding: 5px 13px; border: 1px solid #cfdbef; border-radius: 8px; color: #355ab1; background: #f7faff; font-size: .86rem; font-weight: 600; }
-.account-link:hover { color: #2443a5; background: #eaf1ff; }
-.redemption .primary { background: linear-gradient(105deg,#2851cf,#3675e4); }
+.session-heading { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-bottom: 9px; }
+.session-heading label { margin: 0; }
+.account-links { display: inline-flex; flex-wrap: wrap; gap: 3px; padding: 3px; border: 1px solid #d5e1ff; border-radius: 20px; background: #f4f7ff; }
+.account-links a { padding: 5px 9px; border-radius: 16px; color: #355ab1; font-size: .875rem; font-weight: 600; white-space: nowrap; }
+.account-links a:last-child { background: white; box-shadow: 0 1px 3px #2d5bc927; color: #2458d5; }
+.account-links a:hover { background: #e6edff; }
+#session-info { display: block; width: 100%; min-height: 120px; padding: 14px; resize: vertical; border: 1px solid #c7d8f3; border-radius: 12px; background: #f7faff; color: var(--ink); font-size: 1rem; line-height: 1.5; overflow-wrap: anywhere; }
+#session-info::placeholder { color: #758397; }
+#session-info:focus { outline: 0; border-color: #416ced; box-shadow: 0 0 0 3px #416ced19; }
+.session-disclosure { margin-top: 12px; color: #56657e; font-size: .875rem; line-height: 1.6; }
+.consent-label { display: flex; align-items: flex-start; gap: 9px; margin: 17px 0 0; font-size: .9rem; line-height: 1.6; font-weight: 400; }
+.consent-label input { flex: none; margin: 4px 0 0; width: 18px; height: 18px; accent-color: #315ce3; }
+.redemption .primary { background: linear-gradient(105deg,#1544d3,#2f7cff); box-shadow: 0 6px 14px #315ce32d; }
 .redemption .primary:hover { background: linear-gradient(105deg,#2046bf,#2c67d2); }
 .confirmation { padding: 16px; background: #f2f6ff; border: 1px solid #dce5f6; border-radius: 11px; }
 .confirmation h3 { margin: 0; font-size: 1.03rem; }

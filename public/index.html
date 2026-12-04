@@ -59,7 +59,7 @@
       <section class="panel redemption" id="recharge" aria-labelledby="form-title">
         <div class="section-head">
           <div class="icon-tile blue"><svg class="icon"><use href="#card"/></svg></div>
-          <div><h2 id="form-title">充值信息</h2><p>填写卡密与账号邮箱，核对套餐后提交充值订单。</p></div>
+          <div><h2 id="form-title">充值信息</h2><p>填写卡密与登录信息，核对账号后提交充值订单。</p></div>
         </div>
         <div id="form-content">
           <form id="verify-form" method="post" novalidate>
@@ -69,11 +69,18 @@
               <p class="field-help" id="voucher-hint" aria-live="polite">输入商家提供的卡密，系统将自动识别充值套餐。</p>
             </div>
             <div class="recharge-field">
-              <label class="number-label" for="account-email"><span aria-hidden="true">2</span>ChatGPT 账号邮箱</label>
-              <div class="field"><input id="account-email" type="email" maxlength="254" placeholder="请输入接收充值的 ChatGPT 账号邮箱" aria-describedby="email-hint" autocomplete="email" spellcheck="false" autocapitalize="off" required></div>
-              <p class="field-help" id="email-hint">请核对邮箱，确保与需要充值的 ChatGPT 账号一致。</p>
-              <a class="account-link" href="https://chatgpt.com/" target="_blank" rel="noopener noreferrer">登录 ChatGPT</a>
+              <div class="session-heading">
+                <label class="number-label" for="session-info"><span aria-hidden="true">2</span>ChatGPT 登录信息</label>
+                <div class="account-links" aria-label="获取登录信息">
+                  <a href="https://chatgpt.com/" target="_blank" rel="noopener noreferrer">登录 ChatGPT</a>
+                  <a href="https://chatgpt.com/api/auth/session" target="_blank" rel="noopener noreferrer">获取登录信息</a>
+                </div>
+              </div>
+              <textarea id="session-info" rows="5" maxlength="48000" placeholder="请粘贴官方页面的全部登录信息，或 Access Token" aria-describedby="session-hint session-disclosure" autocomplete="off" spellcheck="false" autocapitalize="off" required></textarea>
+              <p class="field-help" id="session-hint">先登录需要充值的账号，再打开「获取登录信息」，复制页面内容到此处。</p>
+              <p class="session-disclosure" id="session-disclosure">登录凭据具有账号访问权限。核对时会将其发送到本站识别账号，确认订单后供商家处理本次充值。登录凭据加密暂存，商家最多可读取 24 小时，订单完成后删除。</p>
             </div>
+            <label class="consent-label"><input id="session-consent" type="checkbox" required><span>我确认有权操作此账号，并授权本站商家将登录凭据用于这笔充值。</span></label>
             <p class="error" id="verify-error" aria-live="polite"></p>
             <button class="primary" type="submit">核对充值信息</button>
           </form>
@@ -88,7 +95,7 @@
         </section>
         <section class="notice" aria-labelledby="notice-title">
           <h2 id="notice-title"><svg class="icon"><use href="#bulb"/></svg>兑换须知</h2>
-          <ul><li>每张卡密对应一个套餐，仅可兑换一次。</li><li>提交前请核对 ChatGPT 账号邮箱。</li></ul>
+          <ul><li>每张卡密对应一个套餐，仅可兑换一次。</li><li>提交前请核对识别出的账号邮箱。</li><li>订单提交后由商家处理，可随时查询进度。</li></ul>
         </section>
         <section class="panel self-service" aria-labelledby="self-service-title">
           <h2 id="self-service-title">3步自助完成</h2>
@@ -97,7 +104,7 @@
               <div><h3>登录目标账号</h3><p>打开 <a href="https://chatgpt.com/" target="_blank" rel="noopener noreferrer">ChatGPT 官网</a>，登录需要充值的账号。</p></div>
             </li>
             <li><span class="self-service-number" aria-hidden="true">2</span>
-              <div><h3>准备兑换资料</h3><p>准备商家提供的卡密，核对目标账号的邮箱。</p></div>
+              <div><h3>复制官方登录信息</h3><p>打开会话页面，复制全部内容并粘贴到输入框。</p><a href="https://chatgpt.com/api/auth/session" target="_blank" rel="noopener noreferrer">打开会话信息页</a></div>
             </li>
             <li><span class="self-service-number" aria-hidden="true">3</span>
               <div><h3>核对信息并提交</h3><p>确认账号和套餐后提交，可在<button type="button" data-open="query">订单查询</button>查看进度。</p></div>
@@ -120,9 +127,10 @@
   <dialog id="guide-dialog" aria-labelledby="guide-title">
     <div class="modal-head"><div class="icon-tile mint"><svg class="icon"><use href="#book"/></svg></div><button type="button" class="close" aria-label="关闭"><svg class="icon"><use href="#close"/></svg></button></div>
     <h2 id="guide-title">使用指南</h2><p class="subtext">从兑换卡密到查询订单</p>
-    <ol class="guide-list"><li><b>填写充值信息</b><p>在首页输入完整卡密和需要充值的 ChatGPT 账号邮箱。若需查看账号，可点击「登录 ChatGPT」前往官网。</p></li><li><b>核对并提交</b><p>点击「核对充值信息」，检查卡密识别出的套餐和账号邮箱，确认无误后提交订单。</p></li><li><b>查看处理进度</b><p>使用原卡密打开「订单查询」，查看订单状态和编号。</p></li></ol>
+    <ol class="guide-list"><li><b>登录需要充值的账号</b><p>点击「登录 ChatGPT」，在同一浏览器登录目标账号。</p></li><li><b>获取并粘贴登录信息</b><p>点击「获取登录信息」，复制会话页面的全部内容，再与商家提供的卡密一起填入充值表单。登录凭据具有账号访问权限，请确认同意由本站商家用于本次充值。</p></li><li><b>核对账号并提交</b><p>点击「核对充值信息」，检查识别出的套餐和邮箱，确认授权后提交。使用原卡密可查询订单处理进度。</p></li></ol>
     <details><summary>卡密验证失败怎么办？</summary><p>检查是否完整复制了卡密。如果仍然无法使用，请向提供卡密的商家核实。</p></details>
-    <details><summary>订单提交后发现邮箱填错了？</summary><p>请尽快联系商家，提供订单编号和正确邮箱，以便核对处理进度。</p></details>
+    <details><summary>登录信息无法识别怎么办？</summary><p>确认已登录目标账号，重新打开「获取登录信息」并完整复制页面内容。若 Token 已过期，请重新登录后获取。</p></details>
+    <details><summary>识别出的账号不正确怎么办？</summary><p>返回修改，在 ChatGPT 官网切换到需要充值的账号，重新获取登录信息后核对。</p></details>
   </dialog>
   <noscript><p class="no-script">请启用 JavaScript 后再进行卡密兑换或订单查询。</p></noscript>
 </body>

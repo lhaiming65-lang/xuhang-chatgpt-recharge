@@ -7,8 +7,11 @@ const queryError = document.querySelector("#query-error");
 const queryResult = document.querySelector("#query-result");
 let currentCode = "";
 let currentEmail = "";
+let currentSessionInfo = "";
 let viewingOrder = false;
 let queryGeneration = 0;
+let formGeneration = 0;
+const activeRequests = new Set();
 
 const statuses = {
   pending: ["待处理", "商家已收到你的充值订单。"],
@@ -25,26 +28,35 @@ function makeElement(tag, text, className) {
 }
 
 async function post(path, payload) {
-  let response;
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 20000);
+  activeRequests.add(controller);
   try {
-    response = await fetch(path, {
+    const response = await fetch(path, {
       method: "POST",
       headers: { "Content-Type": "application/json", Accept: "application/json" },
       body: JSON.stringify(payload),
       cache: "no-store",
-      signal: AbortSignal.timeout(20000),
+      redirect: "error",
+      signal: controller.signal,
     });
-  } catch {
-    throw new Error("连接失败，请检查网络后重试。");
+    let result;
+    try {
+      result = await response.json();
+    } catch {
+      throw new Error("服务暂时无法响应，请稍后重试。");
+    }
+    if (!response.ok) throw new Error(result.error || "操作失败，请稍后重试。");
+    return result;
+  } catch (error) {
+    if (error instanceof TypeError || error.name === "AbortError") {
+      throw new Error("连接失败，请检查网络后重试。");
+    }
+    throw error;
+  } finally {
+    clearTimeout(timeout);
+    activeRequests.delete(controller);
   }
-  let result;
-  try {
-    result = await response.json();
-  } catch {
-    throw new Error("服务暂时无法响应，请稍后重试。");
-  }
-  if (!response.ok) throw new Error(result.error || "操作失败，请稍后重试。");
-  return result;
 }
 
 function voucherCode(value) {
@@ -76,11 +88,13 @@ async function perform(button, progress, errors, operation) {
 function bindVerify() {
   const form = document.querySelector("#verify-form");
   const input = document.querySelector("#voucher");
-  const emailInput = form.querySelector("#account-email");
+  const sessionInput = form.querySelector("#session-info");
+  const consent = form.querySelector("#session-consent");
   const hint = form.querySelector("#voucher-hint");
   const errors = form.querySelector("#verify-error");
   const originalHint = hint.textContent;
   let pendingCheck;
+  const generation = formGeneration;
 
   async function inspectCard() {
     const original = input.value;
@@ -93,12 +107,12 @@ function bindVerify() {
     try {
       result = await activeCheck.promise;
     } catch (error) {
-      if (input.value !== original || !form.isConnected) return;
+      if (input.value !== original || generation !== formGeneration) return;
       throw error;
     } finally {
       if (pendingCheck === activeCheck) pendingCheck = null;
     }
-    if (input.value !== original || !form.isConnected) return;
+    if (input.value !== original || generation !== formGeneration) return;
     hint.textContent = "已识别套餐：" + result.plan;
     if (result.order) {
       currentCode = code;
@@ -120,35 +134,62 @@ function bindVerify() {
     if (!input.reportValidity()) return;
     perform(form.querySelector(".primary"), "正在核对…", errors, async () => {
       const voucher = await inspectCard();
-      if (!voucher || !emailInput.reportValidity()) return;
-      currentCode = voucher.code;
-      currentEmail = emailInput.value.trim();
-      showConfirmation(voucher.plan);
+      if (!voucher || !sessionInput.reportValidity() || !consent.reportValidity()) return;
+      const sessionInfo = sessionInput.value.trim();
+      if (!sessionInfo) {
+        sessionInput.focus();
+        throw new Error("请粘贴登录信息或 Access Token。");
+      }
+      input.readOnly = true;
+      sessionInput.readOnly = true;
+      consent.disabled = true;
+      try {
+        const result = await post("/api/orders/preview", { code: voucher.code, sessionInfo, consent: true });
+        if (generation !== formGeneration) return;
+        currentCode = voucher.code;
+        sessionInput.value = "";
+        if (result.order) {
+          showOrder(result.order);
+          return;
+        }
+        currentEmail = result.email;
+        currentSessionInfo = sessionInfo;
+        showConfirmation(result.plan);
+      } finally {
+        input.readOnly = false;
+        sessionInput.readOnly = false;
+        consent.disabled = false;
+      }
     });
   });
 }
 
 function showVerify(restoreFields) {
+  formGeneration++;
   viewingOrder = false;
   formContent.innerHTML = verifyTemplate;
   const input = document.querySelector("#voucher");
   if (restoreFields) {
     input.value = "GPT-" + currentCode.slice(3).match(/.{5}/g).join("-");
-    formContent.querySelector("#account-email").value = currentEmail;
+    formContent.querySelector("#session-info").value = currentSessionInfo;
   }
   currentCode = "";
   currentEmail = "";
+  currentSessionInfo = "";
   bindVerify();
   input.focus();
 }
 
 function showConfirmation(plan) {
+  formGeneration++;
+  const generation = formGeneration;
   formContent.innerHTML = `
-    <form id="confirm-form">
+    <form id="confirm-form" method="post">
       <section class="confirmation" aria-labelledby="confirm-title">
         <h3 id="confirm-title" tabindex="-1">确认充值信息</h3>
         <dl><dt>充值套餐</dt><dd id="confirm-plan"></dd><dt>账号邮箱</dt><dd id="confirm-email"></dd></dl>
       </section>
+      <p class="session-disclosure">请核对识别出的账号。提交后由商家处理充值，登录凭据加密暂存，商家最多可读取 24 小时，订单完成后删除。</p>
       <p class="error" aria-live="polite"></p>
       <div class="actions"><button type="button" class="secondary" id="back">返回修改</button><button type="submit" class="primary">确认并提交订单</button></div>
     </form>`;
@@ -162,8 +203,10 @@ function showConfirmation(plan) {
     perform(form.querySelector(".primary"), "正在提交…", form.querySelector(".error"), async () => {
       back.disabled = true;
       try {
-        const result = await post("/api/orders/create", { code: currentCode, email: currentEmail });
-        showOrder(result.order);
+        const result = await post("/api/orders/create", {
+          code: currentCode, sessionInfo: currentSessionInfo, consent: true
+        });
+        if (generation === formGeneration) showOrder(result.order);
       } finally {
         back.disabled = false;
       }
@@ -193,8 +236,12 @@ function orderCard(order) {
 }
 
 function showOrder(order) {
+  formGeneration++;
   viewingOrder = true;
   currentEmail = "";
+  currentSessionInfo = "";
+  const sessionInput = formContent.querySelector("#session-info");
+  if (sessionInput) sessionInput.value = "";
   formContent.innerHTML = `
     <div id="current-order" tabindex="-1" aria-live="polite"></div><p class="error" aria-live="polite"></p>
     <div class="actions"><button type="button" class="secondary" id="restart">兑换其他卡密</button><button type="button" class="primary" id="refresh">刷新订单状态</button></div>`;
@@ -249,3 +296,18 @@ queryForm.addEventListener("submit", event => {
   });
 });
 bindVerify();
+
+window.addEventListener("pagehide", () => {
+  formGeneration++;
+  queryGeneration++;
+  for (const controller of activeRequests) controller.abort();
+  activeRequests.clear();
+  currentCode = "";
+  currentEmail = "";
+  currentSessionInfo = "";
+  formContent.querySelector("form")?.reset();
+  queryForm.reset();
+});
+window.addEventListener("pageshow", event => {
+  if (event.persisted) showVerify(false);
+});

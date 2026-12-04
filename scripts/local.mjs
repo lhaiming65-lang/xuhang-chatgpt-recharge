@@ -4,9 +4,10 @@ import { dispatch } from "../server/dispatch.mjs";
 import { handleApi } from "../server/api.mjs";
 import { readAssets } from "./assets.mjs";
 import { openDatabase } from "./sqlite.mjs";
-import { adminKey, dataDirectory, keyFile } from "./settings.mjs";
+import { adminKey, sessionEncryptionKey, dataDirectory, keyFile } from "./settings.mjs";
 
 const key = adminKey();
+const encryptionKey = sessionEncryptionKey();
 const DB = openDatabase(join(dataDirectory, "orders.sqlite"));
 const port = Number(process.env.PORT || 8787);
 const base = "http://127.0.0.1:" + port;
@@ -21,7 +22,7 @@ const server = http.createServer(async (incoming, outgoing) => {
     let size = 0;
     for await (const chunk of incoming) {
       size += chunk.length;
-      if (size > 16384) { outgoing.writeHead(413).end(); return; }
+      if (size > 65536) { outgoing.writeHead(413).end(); return; }
       chunks.push(chunk);
     }
     const request = new Request("http://" + incoming.headers.host + incoming.url, {
@@ -29,7 +30,9 @@ const server = http.createServer(async (incoming, outgoing) => {
       body: chunks.length ? Buffer.concat(chunks) : undefined
     });
     const assets = new URL(request.url).pathname.startsWith("/api/") ? {} : await readAssets();
-    const result = await dispatch(request, { DB, ADMIN_TOKEN: key }, handleApi, assets);
+    const result = await dispatch(request, {
+      DB, ADMIN_TOKEN: key, SESSION_ENCRYPTION_KEY: encryptionKey
+    }, handleApi, assets);
     outgoing.writeHead(result.status, Object.fromEntries(result.headers));
     outgoing.end(Buffer.from(await result.arrayBuffer()));
   } catch {

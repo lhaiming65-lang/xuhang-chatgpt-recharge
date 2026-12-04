@@ -83,6 +83,9 @@ dl { display: grid; grid-template-columns: auto 1fr; gap: .65rem 1rem; font-size
 dt { color: var(--muted); }
 dd { margin: 0; overflow-wrap: anywhere; }
 .dialog-actions { justify-content: flex-end; }
+#credential-dialog { max-width: min(35rem, 90vw); max-height: calc(100dvh - 2rem); overflow-y: auto; }
+#credential-value { font-size: .875rem; line-height: 1.5; word-break: break-all; }
+#credential-dialog .dialog-actions { flex-wrap: wrap; margin-top: 1rem; }
 @media (max-width: 900px) {
   .columns { grid-template-columns: 1fr; }
 }

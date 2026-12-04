@@ -73,5 +73,14 @@
     <div class="dialog-actions"><button class="secondary" type="button" id="cancel">取消</button><button class="primary" type="button" id="commit">确认更新</button></div>
     <p class="feedback" id="update-feedback" role="status"></p>
   </dialog>
+  <dialog id="credential-dialog" aria-labelledby="credential-title" aria-describedby="credential-note">
+    <h2 id="credential-title">订单登录凭据</h2>
+    <dl><dt>订单编号</dt><dd id="credential-id"></dd><dt>目标账号</dt><dd id="credential-email"></dd><dt>可读取至</dt><dd id="credential-expiry"></dd></dl>
+    <p class="hint" id="credential-note">客户授权该凭据用于本次充值，请仅用于处理此订单。读取后本窗口将在 60 秒内自动关闭并清空。</p>
+    <label for="credential-value">Access Token</label>
+    <textarea id="credential-value" readonly autocomplete="off" spellcheck="false" rows="5"></textarea>
+    <p class="feedback" id="credential-feedback" role="status"></p>
+    <div class="dialog-actions"><button class="secondary" type="button" id="credential-close">关闭并清空</button><button class="primary" type="button" id="credential-copy" disabled>复制凭据</button></div>
+  </dialog>
 </body>
 </html>

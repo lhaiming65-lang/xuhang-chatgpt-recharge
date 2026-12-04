@@ -6,10 +6,11 @@ const TRANSITIONS = {
   completed: [],
   failed: ["pending"],
 };
-const ORDER_FIELDS = "order_id, plan, account_email, status, created_at, updated_at";
+const ORDER_FIELDS = "order_id, plan, account_email, status, created_at, updated_at, " +
+  "(session_ciphertext IS NOT NULL) AS has_session, session_expires_at";
 const ROUTES = new Set([
-  "/api/voucher/check", "/api/orders/create", "/api/orders/lookup",
-  "/api/admin/vouchers", "/api/admin/orders", "/api/admin/update",
+  "/api/voucher/check", "/api/orders/preview", "/api/orders/create", "/api/orders/lookup",
+  "/api/admin/vouchers", "/api/admin/orders", "/api/admin/update", "/api/admin/credential",
 ]);
 
 class ApiError extends Error {
@@ -39,7 +40,7 @@ async function readData(request) {
     const { done, value } = await reader.read();
     if (done) break;
     received += value.byteLength;
-    if (received > 8192) {
+    if (received > 65536) {
       await reader.cancel();
       throw new ApiError(413, "提交内容过长。");
     }
@@ -95,12 +96,103 @@ function emailAddress(input) {
   return local + "@" + domain.toLowerCase();
 }
 
+function jwtClaims(token) {
+  const parts = token.split(".");
+  if (parts.length !== 3) return null;
+  try {
+    if (parts.some(part => !/^[A-Za-z0-9_-]+$/.test(part))) throw new Error();
+    const bytes = Uint8Array.from(atob(parts[1].replaceAll("-", "+").replaceAll("_", "/")), c => c.charCodeAt(0));
+    const claims = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+    if (!claims || typeof claims !== "object" || Array.isArray(claims)) throw new Error();
+    return claims;
+  } catch {
+    throw new ApiError(400, "Token 格式有误，请重新复制完整登录信息。");
+  }
+}
+
+function readSession(data) {
+  if (data.consent !== true) throw new ApiError(400, "请确认授权商家使用本次登录凭据处理充值订单。");
+  if (typeof data.sessionInfo !== "string" || !data.sessionInfo.trim()) {
+    throw new ApiError(400, "请粘贴完整登录信息或 Token。");
+  }
+  const input = data.sessionInfo.trim();
+  let session = {};
+  let token = input;
+  if (input.startsWith("{")) {
+    try { session = JSON.parse(input); } catch {
+      throw new ApiError(400, "登录信息 JSON 不完整，请重新复制全部内容。");
+    }
+    token = session.accessToken;
+  }
+  if (typeof token !== "string" || token.length < 32 || token.length > 32768 || /[^\x21-\x7e]/.test(token)) {
+    throw new ApiError(400, "登录信息缺少有效格式的 accessToken，请重新复制。");
+  }
+  const claims = jwtClaims(token);
+  const providedEmails = [session.user?.email, claims?.email, claims?.["https://api.openai.com/profile"]?.email]
+    .filter(value => value !== undefined && value !== null);
+  if (!providedEmails.length) throw new ApiError(400, "无法识别账号邮箱，请粘贴包含 user.email 和 accessToken 的完整登录信息。");
+  const emails = providedEmails.map(emailAddress);
+  if (emails.some(email => email.toLowerCase() !== emails[0].toLowerCase())) {
+    throw new ApiError(400, "登录信息中的账号邮箱不一致，请重新获取同一账号的完整信息。");
+  }
+  const deadlines = [Date.now() + 24 * 60 * 60 * 1000];
+  if (session.expires !== undefined) {
+    const expiry = typeof session.expires === "string" ? Date.parse(session.expires) : NaN;
+    if (!Number.isFinite(expiry)) throw new ApiError(400, "登录信息中的到期时间格式有误。");
+    deadlines.push(expiry);
+  }
+  if (claims?.exp !== undefined) {
+    if (typeof claims.exp !== "number" || !Number.isFinite(claims.exp)) throw new ApiError(400, "Token 到期时间格式有误。");
+    deadlines.push(claims.exp * 1000);
+  }
+  const expires = Math.min(...deadlines);
+  if (expires <= Date.now()) throw new ApiError(400, "登录信息已过期，请重新登录后获取。");
+  // Reading claims identifies the submitted account; it does not verify the token with its issuer.
+  return { token, email: emails[0], expiresAt: new Date(expires).toISOString() };
+}
+
+async function encryptionKey(env) {
+  if (typeof env.SESSION_ENCRYPTION_KEY !== "string" || !/^[a-f0-9]{64}$/i.test(env.SESSION_ENCRYPTION_KEY)) {
+    throw new ApiError(503, "登录凭据加密服务尚未配置，请稍后重试。");
+  }
+  const bytes = Uint8Array.from(env.SESSION_ENCRYPTION_KEY.match(/../g), hex => parseInt(hex, 16));
+  return crypto.subtle.importKey("raw", bytes, "AES-GCM", false, ["encrypt", "decrypt"]);
+}
+
+function base64(bytes) {
+  return btoa(Array.from(bytes, byte => String.fromCharCode(byte)).join(""));
+}
+
+async function encryptSession(env, orderId, token) {
+  const key = await encryptionKey(env);
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const ciphertext = await crypto.subtle.encrypt({
+    name: "AES-GCM", iv, additionalData: new TextEncoder().encode(orderId)
+  }, key, new TextEncoder().encode(token));
+  return "v1." + base64(iv) + "." + base64(new Uint8Array(ciphertext));
+}
+
+async function decryptSession(env, orderId, stored) {
+  const key = await encryptionKey(env);
+  const [version, iv, encrypted] = stored.split(".");
+  if (version !== "v1" || !iv || !encrypted) throw new ApiError(503, "登录凭据暂时无法读取。");
+  const bytes = await crypto.subtle.decrypt({
+    name: "AES-GCM", iv: Uint8Array.from(atob(iv), c => c.charCodeAt(0)),
+    additionalData: new TextEncoder().encode(orderId)
+  }, key, Uint8Array.from(atob(encrypted), c => c.charCodeAt(0)));
+  return new TextDecoder().decode(bytes);
+}
+
 function orderView(row, admin = false) {
   const email = row.account_email;
   return {
     id: row.order_id, plan: row.plan,
     email: admin ? email : email.charAt(0) + "***" + email.slice(email.indexOf("@")),
     status: row.status, createdAt: row.created_at, updatedAt: row.updated_at,
+    ...(admin ? {
+      hasCredential: Boolean(row.has_session) && ["pending", "processing"].includes(row.status) && row.session_expires_at > new Date().toISOString(),
+      credentialExpiresAt: row.session_expires_at,
+    } : {}),
   };
 }
 
@@ -122,19 +214,50 @@ async function getVoucher(db, hash) {
   return voucher;
 }
 
-async function createOrder(db, data, hash) {
-  const email = emailAddress(data.email);
+async function createOrder(env, data, hash) {
+  const db = env.DB;
+  const voucher = await getVoucher(db, hash);
+  if (voucher.order_id) return { order: orderView(voucher) };
+  const session = readSession(data);
   const id = "GPT-" + crypto.randomUUID().replaceAll("-", "").toUpperCase();
   const now = new Date().toISOString();
+  const encrypted = await encryptSession(env, id, session.token);
   // The conditional update reserves the voucher and records the order in a single write.
   const row = await db.prepare(
-    "UPDATE vouchers SET order_id=?,account_email=?,status='pending',created_at=?,updated_at=? " +
+    "UPDATE vouchers SET order_id=?,account_email=?,status='pending',created_at=?,updated_at=?,session_ciphertext=?,session_expires_at=? " +
     "WHERE code_hash=? AND order_id IS NULL RETURNING " + ORDER_FIELDS
-  ).bind(id, email, now, now, hash).first();
+  ).bind(id, session.email, now, now, encrypted, session.expiresAt, hash).first();
   if (row) return { order: orderView(row) };
   const existing = await getVoucher(db, hash);
-  if (existing.account_email !== email) throw new ApiError(409, "此卡密已提交订单，请使用订单查询查看进度。");
   return { order: orderView(existing) };
+}
+
+async function previewOrder(db, data, hash) {
+  const voucher = await getVoucher(db, hash);
+  if (voucher.order_id) {
+    const order = orderView(voucher);
+    return { plan: voucher.plan, email: order.email, order };
+  }
+  return { plan: voucher.plan, email: readSession(data).email, order: null };
+}
+
+async function getCredential(env, { id }) {
+  if (typeof id !== "string" || !/^GPT-[0-9A-F]{32}$/.test(id)) throw new ApiError(400, "订单编号无效。");
+  const row = await env.DB.prepare(
+    "SELECT status,session_ciphertext,session_expires_at FROM vouchers WHERE order_id=?"
+  ).bind(id).first();
+  if (!row) throw new ApiError(404, "未找到此订单。");
+  if (!["pending", "processing"].includes(row.status) || !row.session_ciphertext || row.session_expires_at <= new Date().toISOString()) {
+    throw new ApiError(409, "此订单没有可读取的有效期内登录凭据。");
+  }
+  const token = await decryptSession(env, id, row.session_ciphertext);
+  // Recheck after decryption so a concurrent completion cannot release a cleared credential.
+  const stillActive = await env.DB.prepare(
+    "SELECT order_id FROM vouchers WHERE order_id=? AND status IN ('pending','processing') " +
+    "AND session_ciphertext=? AND session_expires_at>?"
+  ).bind(id, row.session_ciphertext, new Date().toISOString()).first();
+  if (!stillActive) throw new ApiError(409, "订单或登录凭据已有变更，请刷新列表。");
+  return { accessToken: token, expiresAt: row.session_expires_at };
 }
 
 function isStatus(value) {
@@ -173,8 +296,11 @@ async function updateOrder(db, { id, status }) {
   if (current.status === status) return { order: orderView(current, true) };
   if (!TRANSITIONS[current.status].includes(status)) throw new ApiError(409, "此订单当前状态无法执行此操作，请刷新列表。");
   const updated = await db.prepare(
-    "UPDATE vouchers SET status=?,updated_at=? WHERE order_id=? AND status=? RETURNING " + ORDER_FIELDS
-  ).bind(status, new Date().toISOString(), id, current.status).first();
+    "UPDATE vouchers SET status=?,updated_at=?, " +
+    "session_ciphertext=CASE WHEN ?='completed' THEN NULL ELSE session_ciphertext END, " +
+    "session_expires_at=CASE WHEN ?='completed' THEN NULL ELSE session_expires_at END " +
+    "WHERE order_id=? AND status=? RETURNING " + ORDER_FIELDS
+  ).bind(status, new Date().toISOString(), status, status, id, current.status).first();
   if (!updated) throw new ApiError(409, "订单状态已有变更，请刷新列表。");
   return { order: orderView(updated, true) };
 }
@@ -187,11 +313,16 @@ export async function handleApi(request, env) {
     if (path.startsWith("/api/admin/")) await requireAdmin(request, env);
     if (!env.DB) throw new ApiError(503, "数据库暂未连接，请稍后重试。");
     const data = await readData(request);
+    await env.DB.prepare(
+      "UPDATE vouchers SET session_ciphertext=NULL,session_expires_at=NULL WHERE session_expires_at<=?"
+    ).bind(new Date().toISOString()).run();
     if (path === "/api/admin/vouchers") return response(await issueVouchers(env.DB, data), 201);
     if (path === "/api/admin/orders") return response(await listOrders(env.DB, data));
     if (path === "/api/admin/update") return response(await updateOrder(env.DB, data));
+    if (path === "/api/admin/credential") return response(await getCredential(env, data));
     const hash = await hashCode(data.code);
-    if (path === "/api/orders/create") return response(await createOrder(env.DB, data, hash));
+    if (path === "/api/orders/create") return response(await createOrder(env, data, hash));
+    if (path === "/api/orders/preview") return response(await previewOrder(env.DB, data, hash));
     const voucher = await getVoucher(env.DB, hash);
     const order = voucher.order_id ? orderView(voucher) : null;
     if (path === "/api/voucher/check") return response({ plan: voucher.plan, order });

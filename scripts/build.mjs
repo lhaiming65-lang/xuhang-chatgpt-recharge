@@ -16,8 +16,12 @@ await mkdir(file("dist/.openai/drizzle/meta/"), { recursive: true });
 await writeFile(file("dist/server/index.js"), bundle);
 await copyFile(file(".openai/hosting.json"), file("dist/.openai/hosting.json"));
 await copyFile(file("server/001_initial.sql"), file("dist/.openai/drizzle/0000_recharge.sql"));
+await copyFile(file("server/002_session.sql"), file("dist/.openai/drizzle/0001_session.sql"));
 await writeFile(file("dist/.openai/drizzle/meta/_journal.json"), JSON.stringify({
   version:"7", dialect:"sqlite",
-  entries:[{idx:0,version:"6",when:1796342400000,tag:"0000_recharge",breakpoints:true}]
+  entries:[
+    {idx:0,version:"6",when:1796342400000,tag:"0000_recharge",breakpoints:true},
+    {idx:1,version:"6",when:1796396400000,tag:"0001_session",breakpoints:true}
+  ]
 }));
 console.log("Built and validated the Worker and database migration.");

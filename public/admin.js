@@ -17,6 +17,8 @@
   let nextCursor = null;
   let selection = null;
   let saving = false;
+  let credentialRequest = 0;
+  let credentialTimer;
 
   function feedback(id, message = "", error = false) {
     const target = field(id);
@@ -30,6 +32,8 @@
     bearer = "";
     selection = null;
     saving = false;
+    clearCredential();
+    if (field("credential-dialog").open) field("credential-dialog").close();
     if (field("confirm-dialog").open) field("confirm-dialog").close();
     field("login-form").reset();
     field("issue-form").reset();
@@ -100,6 +104,51 @@
     field("cancel").focus();
   }
 
+  function clearCredential() {
+    credentialRequest++;
+    clearTimeout(credentialTimer);
+    credentialTimer = undefined;
+    field("credential-value").value = "";
+    field("credential-copy").disabled = true;
+    for (const id of ["credential-id", "credential-email", "credential-expiry"]) field(id).textContent = "";
+    feedback("credential-feedback");
+  }
+
+  async function openCredential(order) {
+    clearCredential();
+    const request = credentialRequest;
+    const session = generation;
+    const dialog = field("credential-dialog");
+    field("credential-id").textContent = order.id;
+    field("credential-email").textContent = order.email;
+    field("credential-expiry").textContent = "正在读取";
+    feedback("credential-feedback", "正在读取本次订单的登录凭据…");
+    dialog.showModal();
+    field("credential-close").focus();
+    try {
+      const data = await post("credential", { id: order.id });
+      if (request !== credentialRequest || session !== generation || !dialog.open) return;
+      const expiresAt = new Date(data.expiresAt);
+      const remaining = expiresAt.getTime() - Date.now();
+      if (typeof data.accessToken !== "string" || !data.accessToken || !Number.isFinite(remaining) || remaining <= 0) {
+        throw new Error("凭据已不可用，请刷新订单状态。");
+      }
+      field("credential-value").value = data.accessToken;
+      field("credential-expiry").textContent = dateFormat.format(expiresAt);
+      field("credential-copy").disabled = false;
+      feedback("credential-feedback");
+      credentialTimer = setTimeout(() => {
+        clearCredential();
+        dialog.close();
+        feedback("orders-feedback", "登录凭据窗口已自动关闭并清空。");
+      }, Math.min(60_000, remaining));
+    } catch (error) {
+      if (request !== credentialRequest || session !== generation || !dialog.open) return;
+      field("credential-expiry").textContent = "暂不可用";
+      feedback("credential-feedback", errorText(error), true);
+    }
+  }
+
   function render(data) {
     const rows = document.createDocumentFragment();
     for (const order of data.orders) {
@@ -117,6 +166,14 @@
         button.textContent = actions[status];
         button.addEventListener("click", () => openConfirmation(order, status));
         list.append(button);
+      }
+      if (order.hasCredential && ["pending", "processing"].includes(order.status)) {
+        const credentialButton = document.createElement("button");
+        credentialButton.type = "button";
+        credentialButton.className = "row-action";
+        credentialButton.textContent = "查看登录凭据";
+        credentialButton.addEventListener("click", () => openCredential(order));
+        list.append(credentialButton);
       }
       if (!list.children.length) list.textContent = "—";
       actionCell.append(list);
@@ -227,6 +284,24 @@
   });
 
   field("cancel").addEventListener("click", () => field("confirm-dialog").close());
+  field("credential-close").addEventListener("click", () => {
+    clearCredential();
+    field("credential-dialog").close();
+  });
+  field("credential-dialog").addEventListener("close", clearCredential);
+  field("credential-dialog").addEventListener("cancel", clearCredential);
+  field("credential-copy").addEventListener("click", async () => {
+    if (field("credential-copy").disabled || !field("credential-value").value) return;
+    const request = credentialRequest;
+    try {
+      await navigator.clipboard.writeText(field("credential-value").value);
+      if (request === credentialRequest) feedback("credential-feedback", "凭据已复制，请仅用于处理此订单。");
+    } catch {
+      if (request !== credentialRequest) return;
+      field("credential-value").select();
+      feedback("credential-feedback", "已选中凭据，请使用系统复制功能。");
+    }
+  });
   field("confirm-dialog").addEventListener("cancel", (event) => { if (saving) event.preventDefault(); });
   field("confirm-dialog").addEventListener("close", () => {
     selection = null;
