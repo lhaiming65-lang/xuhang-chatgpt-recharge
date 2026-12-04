@@ -2,6 +2,20 @@
 
 商家为 Session 充值或上号充值生成指定渠道的 ChatGPT Plus 或 Pro 卡密，客户使用对应渠道提交订单。每张卡密在生成时固定渠道与套餐，并且只能生成一笔订单。订单进入待处理队列，供应商完成交付后在后台确认结果。当前版本未连接支付或自动订阅供货渠道。
 
+## GitHub 与 Cloudflare 发布
+
+代码仓库为 https://github.com/lhaiming65-lang/xuhang-chatgpt-recharge ，生产分支为 `main`。
+
+GitHub Actions 在每次推送 main、向 main 提交 PR 或手动运行时执行测试、构建和 Worker 打包检查。main 的检查通过后，已完成 Cloudflare 配置的仓库会依次执行 D1 数据库迁移和 Worker 发布。生产部署串行执行。
+
+首次接入时，需要在 Cloudflare 创建 D1 数据库 `xuhang-recharge` 和私有 R2 存储桶 `xuhang-recharge-evidence`，在仓库 Actions variables 中设置 `CLOUDFLARE_ACCOUNT_ID` 和 `CLOUDFLARE_D1_DATABASE_ID`，在 Actions secrets 中设置 `CLOUDFLARE_API_TOKEN`。Token 应限定到部署账号，并具备 Workers Scripts、D1 和 Workers R2 Storage 的编辑权限。账号变量尚未配置时，发布任务会跳过，测试和构建照常运行。
+
+Worker 名称为 `xuhang-chatgpt-recharge`。首次启用服务还需配置 Worker secrets `ADMIN_USERNAME`、`ADMIN_PASSWORD` 和 `SESSION_ENCRYPTION_KEY`。加密密钥必须是随机生成的 64 位十六进制字符串，并持续保留，以便读取已有订单。管理员在首次登录时初始化。密钥应通过 Cloudflare secrets 管理。
+
+部署工具使用 pnpm 11.25.0 和锁定版本的 Wrangler。安装命令为 `pnpm install --frozen-lockfile`。`node scripts/cloudflare-config.mjs` 使用上述两个环境变量生成被 Git 忽略的 `.wrangler/deploy.json`。生产迁移命令为 `pnpm exec wrangler d1 migrations apply DB --remote --config .wrangler/deploy.json`，发布命令为 `pnpm exec wrangler deploy --config .wrangler/deploy.json`。执行前运行 `pnpm run build`。
+
+Cloudflare 新建资源使用独立数据库和存储桶，历史 Sites 或本机数据需要单独迁移。
+
 ## 本机启动
 
 需要 Node.js 22.13 或更高版本，无需安装 npm 包。在本目录运行以下命令。
