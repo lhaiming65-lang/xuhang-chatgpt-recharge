@@ -66,5 +66,20 @@ jobs:
         run: node scripts/cloudflare-config.mjs
       - name: Apply database migrations
         run: pnpm exec wrangler d1 migrations apply DB --remote --config .wrangler/deploy.json
+      - name: Prepare runtime secrets
+        env:
+          ADMIN_USERNAME: ${{ secrets.ADMIN_USERNAME }}
+          ADMIN_PASSWORD: ${{ secrets.ADMIN_PASSWORD }}
+          SESSION_ENCRYPTION_KEY: ${{ secrets.SESSION_ENCRYPTION_KEY }}
+        run: |
+          node --input-type=module <<'NODE'
+          import { writeFileSync } from 'node:fs';
+          const secrets = {};
+          for (const name of ['ADMIN_USERNAME', 'ADMIN_PASSWORD', 'SESSION_ENCRYPTION_KEY']) {
+            if (!process.env[name]) throw new Error(`Missing repository secret ${name}`);
+            secrets[name] = process.env[name];
+          }
+          writeFileSync('.wrangler/runtime-secrets.json', JSON.stringify(secrets), { mode: 0o600 });
+          NODE
       - name: Deploy Worker
-        run: pnpm exec wrangler deploy --config .wrangler/deploy.json
+        run: pnpm exec wrangler deploy --config .wrangler/deploy.json --secrets-file .wrangler/runtime-secrets.json
