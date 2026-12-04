@@ -1,14 +1,13 @@
 const formContent = document.querySelector("#form-content");
 const verifyTemplate = formContent.innerHTML;
-const steps = [...document.querySelectorAll(".stepper li")];
 const queryDialog = document.querySelector("#query-dialog");
 const queryForm = document.querySelector("#query-form");
 const queryInput = document.querySelector("#query-voucher");
 const queryError = document.querySelector("#query-error");
 const queryResult = document.querySelector("#query-result");
 let currentCode = "";
-let currentPlan = "";
-let stage = 1;
+let currentEmail = "";
+let viewingOrder = false;
 let queryGeneration = 0;
 
 const statuses = {
@@ -48,14 +47,12 @@ async function post(path, payload) {
   return result;
 }
 
-function setStep(number) {
-  stage = number;
-  steps.forEach((step, index) => {
-    if (index + 1 === number) step.setAttribute("aria-current", "step");
-    else step.removeAttribute("aria-current");
-    step.classList.toggle("done", index + 1 < number);
-    step.querySelector("span").textContent = index + 1 < number ? "✓" : String(index + 1);
-  });
+function voucherCode(value) {
+  const normalized = value.toUpperCase().replace(/[\s-]/g, "");
+  if (!/^GPT[A-HJ-NP-Z2-9]{25}$/.test(normalized)) {
+    throw new Error("卡密格式有误，请核对后重试。");
+  }
+  return normalized;
 }
 
 async function perform(button, progress, errors, operation) {
@@ -79,61 +76,100 @@ async function perform(button, progress, errors, operation) {
 function bindVerify() {
   const form = document.querySelector("#verify-form");
   const input = document.querySelector("#voucher");
+  const emailInput = form.querySelector("#account-email");
+  const hint = form.querySelector("#voucher-hint");
+  const errors = form.querySelector("#verify-error");
+  const originalHint = hint.textContent;
+  let pendingCheck;
+
+  async function inspectCard() {
+    const original = input.value;
+    const code = voucherCode(original);
+    if (pendingCheck?.code !== code) {
+      pendingCheck = { code, promise: post("/api/voucher/check", { code }) };
+    }
+    const activeCheck = pendingCheck;
+    let result;
+    try {
+      result = await activeCheck.promise;
+    } catch (error) {
+      if (input.value !== original || !form.isConnected) return;
+      throw error;
+    } finally {
+      if (pendingCheck === activeCheck) pendingCheck = null;
+    }
+    if (input.value !== original || !form.isConnected) return;
+    hint.textContent = "已识别套餐：" + result.plan;
+    if (result.order) {
+      currentCode = code;
+      showOrder(result.order);
+      return;
+    }
+    return { code, plan: result.plan };
+  }
+
+  input.addEventListener("input", () => {
+    hint.textContent = originalHint;
+    errors.textContent = "";
+  });
+  input.addEventListener("blur", () => {
+    if (input.value.trim()) inspectCard().catch(error => { errors.textContent = error.message; });
+  });
   form.addEventListener("submit", event => {
     event.preventDefault();
-    const code = input.value.trim();
-    perform(form.querySelector("button"), "正在验证…", document.querySelector("#verify-error"), async () => {
-      const result = await post("/api/voucher/check", { code });
-      currentCode = code;
-      currentPlan = result.plan;
-      if (result.order) showOrder(result.order);
-      else showAccount();
+    if (!input.reportValidity()) return;
+    perform(form.querySelector(".primary"), "正在核对…", errors, async () => {
+      const voucher = await inspectCard();
+      if (!voucher || !emailInput.reportValidity()) return;
+      currentCode = voucher.code;
+      currentEmail = emailInput.value.trim();
+      showConfirmation(voucher.plan);
     });
   });
 }
 
-function showVerify(restoreCode) {
-  setStep(1);
+function showVerify(restoreFields) {
+  viewingOrder = false;
   formContent.innerHTML = verifyTemplate;
   const input = document.querySelector("#voucher");
-  if (restoreCode) input.value = currentCode;
+  if (restoreFields) {
+    input.value = "GPT-" + currentCode.slice(3).match(/.{5}/g).join("-");
+    formContent.querySelector("#account-email").value = currentEmail;
+  }
   currentCode = "";
-  currentPlan = "";
+  currentEmail = "";
   bindVerify();
   input.focus();
 }
 
-function showAccount() {
-  setStep(2);
+function showConfirmation(plan) {
   formContent.innerHTML = `
-    <form id="account-form">
-      <div class="info-line"><span>本次兑换套餐</span><strong id="plan-name"></strong></div>
-      <label for="account-email">ChatGPT 账号邮箱</label>
-      <div class="field"><svg class="icon"><use href="#mail"/></svg><input id="account-email" type="email" autocomplete="email" maxlength="254" placeholder="请输入接收充值的邮箱" required></div>
-      <p class="field-help">提交前请确认邮箱拼写准确，订单将使用此账号处理。</p>
+    <form id="confirm-form">
+      <section class="confirmation" aria-labelledby="confirm-title">
+        <h3 id="confirm-title" tabindex="-1">确认充值信息</h3>
+        <dl><dt>充值套餐</dt><dd id="confirm-plan"></dd><dt>账号邮箱</dt><dd id="confirm-email"></dd></dl>
+      </section>
       <p class="error" aria-live="polite"></p>
-      <div class="actions"><button type="button" class="secondary" id="back">上一步</button><button type="submit" class="primary">确认并提交订单</button></div>
+      <div class="actions"><button type="button" class="secondary" id="back">返回修改</button><button type="submit" class="primary">确认并提交订单</button></div>
     </form>`;
-  document.querySelector("#plan-name").textContent = currentPlan;
-  const form = document.querySelector("#account-form");
-  const emailInput = document.querySelector("#account-email");
+  document.querySelector("#confirm-plan").textContent = plan;
+  document.querySelector("#confirm-email").textContent = currentEmail;
+  const form = document.querySelector("#confirm-form");
   const back = document.querySelector("#back");
   back.addEventListener("click", () => showVerify(true));
   form.addEventListener("submit", event => {
     event.preventDefault();
     perform(form.querySelector(".primary"), "正在提交…", form.querySelector(".error"), async () => {
       back.disabled = true;
-      emailInput.readOnly = true;
       try {
-        const result = await post("/api/orders/create", { code: currentCode, email: emailInput.value.trim() });
+        const result = await post("/api/orders/create", { code: currentCode, email: currentEmail });
         showOrder(result.order);
       } finally {
         back.disabled = false;
-        emailInput.readOnly = false;
       }
     });
   });
-  emailInput.focus();
+  document.querySelector("#confirm-title").focus();
 }
 
 const dateFormatter = new Intl.DateTimeFormat("zh-CN", {
@@ -157,7 +193,8 @@ function orderCard(order) {
 }
 
 function showOrder(order) {
-  setStep(3);
+  viewingOrder = true;
+  currentEmail = "";
   formContent.innerHTML = `
     <div id="current-order" tabindex="-1" aria-live="polite"></div><p class="error" aria-live="polite"></p>
     <div class="actions"><button type="button" class="secondary" id="restart">兑换其他卡密</button><button type="button" class="primary" id="refresh">刷新订单状态</button></div>`;
@@ -177,7 +214,7 @@ function showOrder(order) {
 for (const trigger of document.querySelectorAll("[data-open]")) {
   trigger.addEventListener("click", () => {
     const dialog = document.querySelector("#" + trigger.dataset.open + "-dialog");
-    if (dialog === queryDialog && stage === 3) queryInput.value = currentCode;
+    if (dialog === queryDialog && viewingOrder) queryInput.value = currentCode;
     dialog.showModal();
     if (dialog === queryDialog) queryInput.focus();
   });
@@ -204,7 +241,7 @@ queryForm.addEventListener("submit", event => {
   queryResult.replaceChildren();
   perform(queryForm.querySelector("button"), "正在查询…", queryError, async () => {
     try {
-      const result = await post("/api/orders/lookup", { code: queryInput.value.trim() });
+      const result = await post("/api/orders/lookup", { code: voucherCode(queryInput.value) });
       if (generation === queryGeneration) queryResult.append(orderCard(result.order));
     } catch (error) {
       if (generation === queryGeneration) throw error;
