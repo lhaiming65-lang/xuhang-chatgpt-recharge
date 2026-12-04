@@ -1,5 +1,6 @@
 const PLANS = new Set(["ChatGPT Plus", "ChatGPT Pro"]);
 const ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+const BASELINE_UNAVAILABLE_MESSAGE = "充值前状态暂未核实，不影响查看 Session；自动确认完成仍需核验。";
 const TRANSITIONS = {
   pending: ["processing", "completed", "failed"],
   processing: ["completed", "failed"],
@@ -362,8 +363,8 @@ function orderView(row, actor = null) {
     verificationMessage: row.verification_message || "",
     ...(actor ? {
       supplierId:row.supplier_id,canManage,
-      baselineReady:Boolean(row.baseline_ready),baselineMessage:row.baseline_message||"",
-      hasCredential: canManage && Boolean(row.has_session) && (row.recharge_method!=="session" || Boolean(row.baseline_ready)) && ["pending", "processing"].includes(row.status) && row.session_expires_at > new Date().toISOString(),
+      baselineReady:Boolean(row.baseline_ready),baselineMessage:row.baseline_message ? (row.baseline_ready ? row.baseline_message : BASELINE_UNAVAILABLE_MESSAGE) : "",
+      hasCredential: canManage && Boolean(row.has_session) && ["pending", "processing"].includes(row.status) && row.session_expires_at > new Date().toISOString(),
       credentialExpiresAt: row.session_expires_at,
     } : {}),
   };
@@ -427,14 +428,13 @@ async function previewOrder(db, data, hash) {
   return { plan: voucher.plan, email: credential.email, rechargeMethod: credential.method, order: null };
 }
 
-async function getCredential(env, { id }, actor, forBaseline=false) {
+async function getCredential(env, { id }, actor) {
   if (typeof id !== "string" || !/^GPT-[0-9A-F]{32}$/.test(id)) throw new ApiError(400, "订单编号无效。");
   const row = await env.DB.prepare(
-    "SELECT status,recharge_method,session_ciphertext,session_expires_at,supplier_id,verify_baseline FROM vouchers WHERE order_id=?"
+    "SELECT status,recharge_method,session_ciphertext,session_expires_at,supplier_id FROM vouchers WHERE order_id=?"
   ).bind(id).first();
   if (!row) throw new ApiError(404, "未找到此订单。");
   assertOrderAccess(row,actor);
-  if(row.recharge_method==="session" && !row.verify_baseline && !forBaseline) throw new ApiError(409,"请先记录充值前订阅状态，再读取凭据处理充值。");
   if (!["pending", "processing"].includes(row.status) || !row.session_ciphertext || row.session_expires_at <= new Date().toISOString()) {
     throw new ApiError(409, "此订单没有可读取的有效期内登录凭据。");
   }
@@ -522,7 +522,6 @@ async function claimOrder(env,{id},actor) {
     "AND EXISTS (SELECT 1 FROM suppliers WHERE id=? AND disabled=0) RETURNING "+ORDER_FIELDS
   ).bind(actor.supplierId,new Date().toISOString(),id,actor.supplierId).first();
   if (!row) throw new ApiError(409,"此订单已被领取或状态已有变更。");
-  if(row.recharge_method==="session") return recordBaseline(env,{id},actor);
   return {order:orderView(row,actor)};
 }
 
@@ -554,7 +553,7 @@ async function recordBaseline(env,{id},actor) {
   const row=await managedOrder(env.DB,id,actor);
   if(row.recharge_method!=="session" || row.baseline_ready) return {order:orderView(row,actor)};
   if(!["pending","processing"].includes(row.status)) throw new ApiError(409,"当前订单无法记录充值前状态。");
-  const credential=await getCredential(env,{id},actor,true);
+  const credential=await getCredential(env,{id},actor);
   const lock=crypto.randomUUID();
   const started=await env.DB.prepare(
     "UPDATE vouchers SET baseline_token=?,baseline_expires_at=?,baseline_message=NULL WHERE order_id=? AND supplier_id IS ? " +
@@ -574,7 +573,7 @@ async function recordBaseline(env,{id},actor) {
   const updated=await env.DB.prepare(
     "UPDATE vouchers SET verify_baseline=?,baseline_token=NULL,baseline_expires_at=NULL,baseline_message=?,updated_at=? " +
     "WHERE order_id=? AND baseline_token=? AND supplier_id IS ? AND (?=0 OR "+ACTIVE_ACTOR_SQL+") RETURNING "+ORDER_FIELDS
-  ).bind(baseline,baseline?"已记录充值前订阅状态。":"未能记录充值前状态，请重试后再开始充值。",new Date().toISOString(),id,lock,row.supplier_id,baseline?1:0,...actorSqlArgs(actor)).first();
+  ).bind(baseline,baseline?"已记录充值前订阅状态。":BASELINE_UNAVAILABLE_MESSAGE,new Date().toISOString(),id,lock,row.supplier_id,baseline?1:0,...actorSqlArgs(actor)).first();
   if(!updated) {
     await env.DB.prepare("UPDATE vouchers SET baseline_token=NULL,baseline_expires_at=NULL WHERE order_id=? AND baseline_token=?").bind(id,lock).run();
     throw new ApiError(409,"订单或登录状态已变更，请刷新列表。");

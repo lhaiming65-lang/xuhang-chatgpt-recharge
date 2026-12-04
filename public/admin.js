@@ -250,16 +250,16 @@
           baseline.disabled = true; const session = generation;
           try {
             const result = await post("baseline", {id:order.id});
-            if (session === generation) await loadOrders([null],result.order?.baselineReady ? "充值前核对已完成，可查看凭据。" : result.order?.baselineMessage || "充值前核对尚未完成，请重试。");
+            if (session === generation) await loadOrders([null],result.order?.baselineReady ? "充值前核对已完成，可提交充值结果。" : result.order?.baselineMessage || "充值前核对尚未完成，请重试。");
           } catch(error) { if (session === generation) feedback("orders-feedback",errorText(error),true); }
           finally { baseline.disabled = false; }
         }); list.append(baseline);
       }
-      if (canManage && !needsBaseline && order.hasCredential && ["pending", "processing"].includes(order.status)) {
+      if (canManage && order.hasCredential && ["pending", "processing"].includes(order.status)) {
         const credentialButton = document.createElement("button");
         credentialButton.type = "button";
         credentialButton.className = "row-action";
-        credentialButton.textContent = "查看登录凭据";
+        credentialButton.textContent = order.rechargeMethod === "session" ? "查看 Session" : "查看登录凭据";
         credentialButton.addEventListener("click", () => openCredential(order));
         list.append(credentialButton);
       }
@@ -311,11 +311,32 @@
     button.disabled = true;
     const session = generation;
     try {
-      await post("claim", {id:order.id});
-      if (session === generation) await loadOrders([null], "已领取订单，可开始处理。");
+      const result = await post("claim", {id:order.id});
+      if (session !== generation) return;
+      const claimed = result.order;
+      if (claimed?.rechargeMethod === "session") {
+        const opening = openCredential(claimed);
+        if (!claimed.baselineReady) checkClaimedSessionBaseline(claimed, session);
+        await loadOrders([null], "已领取订单，可在弹窗查看 Session。充值前核对单独进行。");
+        await opening;
+      } else await loadOrders([null], "已领取订单，可开始处理。");
     } catch (error) {
       if (session === generation) feedback("orders-feedback", errorText(error), true);
     } finally { button.disabled = false; }
+  }
+
+  async function checkClaimedSessionBaseline(order, session) {
+    try {
+      const result = await post("baseline", { id: order.id });
+      if (session !== generation) return;
+      await loadOrders(cursors, "", true);
+      if (session !== generation) return;
+      feedback("orders-feedback", result.order?.baselineReady
+        ? "充值前核对已完成，可提交充值结果。"
+        : result.order?.baselineMessage || "充值前核对尚未完成，可继续查看 Session 并稍后重试核对。");
+    } catch (error) {
+      if (session === generation) feedback("orders-feedback", "充值前核对未完成：" + errorText(error) + " 可继续查看 Session。", true);
+    }
   }
 
   async function totpCode(secret, time = Date.now()) {
@@ -747,14 +768,14 @@
     clearCredential();
     field("credential-dialog").close();
   });
-  field("credential-dialog").addEventListener("close", clearCredential);
+  field("credential-dialog").addEventListener("close", () => { if (!field("credential-dialog").open) clearCredential(); });
   field("credential-dialog").addEventListener("cancel", clearCredential);
   async function copyCredential(id, buttonId) {
     if (field(buttonId).disabled || !field(id).value) return;
     const request = credentialRequest;
     try {
       await navigator.clipboard.writeText(field(id).value);
-      if (request === credentialRequest) feedback("credential-feedback", "凭据已复制，请仅用于处理此订单。");
+      if (request === credentialRequest) feedback("credential-feedback", (id === "credential-value" ? "Session 已复制" : "凭据已复制") + "，请仅用于处理此订单。");
     } catch {
       if (request !== credentialRequest) return;
       field(id).select();

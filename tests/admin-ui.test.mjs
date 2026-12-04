@@ -56,7 +56,11 @@ function createPage(role = "supplier") {
   let issuedResolver;
   let responseRole = role;
   let loginError = "";
+  let baselineOutcome = "ready";
+  let baselineDelayed = false;
+  let baselineResolver;
   const requests = [];
+  const copied = [];
   const delayedEvidence = new Set();
   const evidenceResolvers = { GET: [], POST: [] };
   const createdUrls = new Map();
@@ -72,6 +76,9 @@ function createPage(role = "supplier") {
     rechargeMethod: "account", email: "synthetic@example.com", password: "synthetic-password",
     twoFactorSecret: "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ", expiresAt: new Date(Date.now() + 3600000).toISOString(),
   };
+  const currentCredential = () => order.rechargeMethod === "session"
+    ? { rechargeMethod: "session", accessToken: "synthetic-session-access-token", expiresAt: credential.expiresAt }
+    : credential;
   const context = {
     document, window, Date, Intl, Error, TypeError, AbortSignal, crypto: webcrypto,
     URL: {
@@ -80,7 +87,7 @@ function createPage(role = "supplier") {
     }, Uint8Array, ArrayBuffer, DataView, BigInt,
     setTimeout(fn, duration) { timers.set(++timerId, { fn, duration }); return timerId; },
     clearTimeout(id) { timers.delete(id); }, setInterval: () => 1, clearInterval() {},
-    navigator: { clipboard: { writeText: async () => {} } },
+    navigator: { clipboard: { writeText: async value => { copied.push(value); } } },
     async fetch(url, options) {
       const data = typeof options.body === "string" ? JSON.parse(options.body) : null;
       requests.push({ url, data, authorization: options.headers?.Authorization, body: options.body, method: options.method || "GET", contentType: options.headers?.["Content-Type"] });
@@ -102,10 +109,13 @@ function createPage(role = "supplier") {
         Object.assign(order, { canManage: true, hasCredential: true, supplierId: "synthetic-supplier", status: "processing" });
         result = { order };
       } else if (url.endsWith("/baseline")) {
-        order.baselineReady = true;
+        if (baselineDelayed) await new Promise(resolve => { baselineResolver = resolve; });
+        if (baselineOutcome === "error") return { ok: false, status: 503, json: async () => ({ error: "synthetic-baseline-unavailable" }) };
+        order.baselineReady = baselineOutcome === "ready";
+        order.baselineMessage = order.baselineReady ? "" : "充值前状态暂未核实，不影响查看 Session；自动确认完成仍需核验。";
         result = { order };
       } else if (url.endsWith("/credential")) {
-        result = delayCredential ? await new Promise(resolve => { credentialResolver = resolve; }) : credential;
+        result = delayCredential ? await new Promise(resolve => { credentialResolver = resolve; }) : currentCredential();
       } else if (url.endsWith("/update")) {
         order.deliveryStatus = order.rechargeMethod === "account" ? "completed" : "verifying";
         if (order.rechargeMethod === "account") order.status = "completed";
@@ -122,12 +132,15 @@ function createPage(role = "supplier") {
     for (const child of element.children) { const match = find(child, text); if (match) return match; }
   }
   return {
-    fields, order, requests, document, window, timers, createdUrls, revokedUrls,
+    fields, order, requests, document, window, timers, createdUrls, revokedUrls, copied,
     button: text => find(fields.orders, text),
     setRole: value => { responseRole = value; },
     setLoginError: value => { loginError = value; },
     delayCredential: () => { delayCredential = true; },
-    finishCredential: () => { delayCredential = false; credentialResolver(credential); },
+    finishCredential: () => { delayCredential = false; credentialResolver(currentCredential()); },
+    setBaselineOutcome: value => { baselineOutcome = value; },
+    delayBaseline: () => { baselineDelayed = true; },
+    finishBaseline: () => { assert(baselineResolver, "必须先发起充值前核对"); baselineDelayed = false; baselineResolver(); },
     finishIssuance: result => issuedResolver(result),
     delayEvidence: method => { delayedEvidence.add(method); },
     finishEvidence: method => { assert(evidenceResolvers[method].length, "必须先发起待完成的截图请求"); evidenceResolvers[method].shift()(); },
@@ -168,15 +181,63 @@ test("供应商领取后立即更新，凭据与截图按订单状态开放", as
   page.order.rechargeMethod = "session";
   page.order.baselineReady = false;
   await page.fields.reload.fire("click");
-  assert.equal(page.button("查看登录凭据"), undefined);
+  assert(page.button("查看 Session"), "充值前核对不应阻挡已领取订单的 Session");
+  assert.equal(page.button("提交充值结果"), undefined, "未核对时仍不可完成充值");
   await page.button("充值前核对").fire("click");
-  assert(page.button("查看登录凭据"));
+  assert(page.button("查看 Session"));
   await page.button("提交充值结果").fire("click");
   await page.fields["evidence-complete"].fire("click");
   assert(page.button("核验中"));
   assert.equal(page.order.status, "processing");
   await page.window.fire("pagehide");
   assert.equal(page.fields.workspace.hidden, true);
+});
+
+test("Session 领取后自动展示并可复制，充值前核对失败不隐藏凭据", async () => {
+  for (const outcome of ["unverified", "error"]) {
+    const page = createPage();
+    Object.assign(page.order, { rechargeMethod: "session", baselineReady: false });
+    page.setBaselineOutcome(outcome);
+    await page.login();
+    assert.equal(page.button("查看 Session"), undefined, "待领取队列不能直接读取 Session");
+    await page.button("领取订单").fire("click");
+    assert.equal(page.fields["credential-dialog"].open, true);
+    assert.equal(page.fields["credential-value"].value, "synthetic-session-access-token");
+    assert.equal(page.fields["credential-copy"].disabled, false);
+    assert.equal(page.document.activeElement, page.fields["credential-close"], "后台核对不抢弹窗焦点");
+    assert.equal(page.order.supplierId, "synthetic-supplier");
+    assert.equal(page.order.baselineReady, false);
+    assert.equal(page.button("提交充值结果"), undefined, "查看凭据不应放松完成核验规则");
+    assert(!JSON.stringify(page.fields.orders).includes("synthetic-session-access-token"), "Session 不得进入订单列表");
+    const baseline = page.requests.find(request => request.url.endsWith("/baseline"));
+    assert.deepEqual(baseline.data, { id: page.order.id });
+    await page.fields["credential-copy"].fire("click");
+    assert.equal(page.copied.at(-1), "synthetic-session-access-token");
+    [...page.timers.values()].find(timer => timer.duration > 5000).fn();
+    assert.equal(page.fields["credential-value"].value, "");
+    assert.equal(page.fields["credential-dialog"].open, false);
+  }
+});
+
+test("充值前核对一直未返回也不阻挡 Session，关闭后迟到结果不能重开窗口", { timeout: 1000 }, async () => {
+  const page = createPage();
+  Object.assign(page.order, { rechargeMethod: "session", baselineReady: false });
+  page.delayBaseline();
+  await page.login();
+  await page.button("领取订单").fire("click");
+  assert.equal(page.fields["credential-value"].value, "synthetic-session-access-token");
+  assert.equal(page.order.baselineReady, false);
+  assert(page.button("查看 Session"));
+  await page.fields["credential-close"].fire("click");
+  page.finishBaseline();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(page.fields["credential-dialog"].open, false);
+  assert.equal(page.fields["credential-value"].value, "");
+  assert.equal(page.requests.filter(request => request.url.endsWith("/credential")).length, 1);
+  await page.button("查看 Session").fire("click");
+  assert.equal(page.fields["credential-value"].value, "synthetic-session-access-token");
+  await page.window.fire("pagehide");
+  assert.equal(page.fields["credential-value"].value, "");
 });
 
 test("管理员入口拒绝供应商身份，发卡结果与实际返回通道绑定", async () => {

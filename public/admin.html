@@ -101,7 +101,7 @@
     <dl><dt>订单编号</dt><dd id="credential-id"></dd><dt>充值方式</dt><dd id="credential-method"></dd><dt>目标账号</dt><dd id="credential-email"></dd><dt>可读取至</dt><dd id="credential-expiry"></dd></dl>
     <p class="hint" id="credential-note">客户授权该凭据用于本次充值，请仅用于处理此订单。读取后本窗口将在 60 秒内自动关闭并清空。</p>
     <div id="credential-session-fields" hidden>
-      <label for="credential-value">Access Token</label>
+      <label for="credential-value">Session 值（Access Token）</label>
       <textarea id="credential-value" readonly autocomplete="off" spellcheck="false" rows="5"></textarea>
     </div>
     <div id="credential-account-fields" hidden>
@@ -116,7 +116,7 @@
       <div class="totp-panel"><span>当前动态验证码</span><strong id="credential-totp">—</strong><small id="totp-countdown"></small><button type="button" id="totp-copy" class="secondary" disabled>复制验证码</button></div>
     </div>
     <p class="feedback" id="credential-feedback" role="status"></p>
-    <div class="dialog-actions"><button class="secondary" type="button" id="credential-close">关闭并清空</button><button class="primary" type="button" id="credential-copy" disabled>复制凭据</button></div>
+    <div class="dialog-actions"><button class="secondary" type="button" id="credential-close">关闭并清空</button><button class="primary" type="button" id="credential-copy" disabled>复制 Session</button></div>
   </dialog>
   <dialog id="evidence-dialog" aria-labelledby="evidence-title">
     <h2 id="evidence-title">充值凭证</h2><p class="hint" id="evidence-order"></p>
