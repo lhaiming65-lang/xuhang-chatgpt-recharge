@@ -18,12 +18,14 @@ await copyFile(file(".openai/hosting.json"), file("dist/.openai/hosting.json"));
 await copyFile(file("server/001_initial.sql"), file("dist/.openai/drizzle/0000_recharge.sql"));
 await copyFile(file("server/002_session.sql"), file("dist/.openai/drizzle/0001_session.sql"));
 await copyFile(file("server/003_account.sql"), file("dist/.openai/drizzle/0002_account.sql"));
+await copyFile(file("server/004_voucher_lock.sql"), file("dist/.openai/drizzle/0003_voucher_lock.sql"));
 await writeFile(file("dist/.openai/drizzle/meta/_journal.json"), JSON.stringify({
   version:"7", dialect:"sqlite",
   entries:[
     {idx:0,version:"6",when:1796342400000,tag:"0000_recharge",breakpoints:true},
     {idx:1,version:"6",when:1796396400000,tag:"0001_session",breakpoints:true},
-    {idx:2,version:"6",when:1796400000000,tag:"0002_account",breakpoints:true}
+    {idx:2,version:"6",when:1796400000000,tag:"0002_account",breakpoints:true},
+    {idx:3,version:"6",when:1796403600000,tag:"0003_voucher_lock",breakpoints:true}
   ]
 }));
 console.log("Built and validated the Worker and database migration.");

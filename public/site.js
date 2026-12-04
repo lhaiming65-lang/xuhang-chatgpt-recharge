@@ -96,11 +96,12 @@ function updateMethodGuide() {
     ? "先验证卡密，再填写需要充值的账号登录资料。"
     : "填写卡密与登录信息，核对账号后提交充值订单。";
   sidebarSteps.innerHTML = accountMode ? `
-    <li><span class="self-service-number" aria-hidden="true">1</span><div><h3>验证充值卡密</h3><p>输入商家提供的卡密，确认可用套餐。</p></div></li>
+    <li><span class="self-service-number" aria-hidden="true">1</span><div><h3>验证充值卡密</h3><p>输入绑定上号渠道的卡密，确认可用套餐。</p></div></li>
     <li><span class="self-service-number" aria-hidden="true">2</span><div><h3>填写账号资料</h3><p>填写目标账号邮箱、登录密码和用于生成验证码的 2FA 密钥。</p></div></li>
     <li><span class="self-service-number" aria-hidden="true">3</span><div><h3>授权并提交订单</h3><p>确认资料后，由商家登录账号处理充值。可在<button type="button" data-open="query">订单查询</button>查看进度。</p></div></li>` : sessionSteps;
   guideContent.innerHTML = accountMode ? `
-    <ol class="guide-list"><li><b>验证充值卡密</b><p>输入完整卡密，查看对应的 ChatGPT 套餐。</p></li><li><b>填写账号登录资料</b><p>输入需要充值的账号邮箱和密码，以及绑定验证器时保存的 Base32 2FA 密钥。请确认有权操作此账号，并授权商家处理这笔充值。</p></li><li><b>核对后提交</b><p>核对账号和套餐，提交后可凭原卡密查询订单进度。</p></li></ol>
+    <ol class="guide-list"><li><b>验证充值卡密</b><p>输入绑定上号渠道的完整卡密，查看对应的 ChatGPT 套餐。渠道在生成卡密时锁定，仅可在绑定渠道兑换一次。</p></li><li><b>填写账号登录资料</b><p>输入需要充值的账号邮箱和密码，以及绑定验证器时保存的 Base32 2FA 密钥。请确认有权操作此账号，并授权商家处理这笔充值。</p></li><li><b>核对后提交</b><p>核对账号和套餐，提交后可凭原卡密查询订单进度。</p></li></ol>
+    <details><summary>卡密提示渠道不匹配怎么办？</summary><p>选择卡密绑定的充值渠道后重新验证，也可向提供卡密的商家核实。卡密生成后渠道锁定。</p></details>
     <details><summary>2FA 密钥在哪里填写？</summary><p>卡密验证成功后会显示 2FA 密钥输入框。填写用于生成动态验证码的 Base32 密钥。</p></details>
     <details><summary>账号资料如何保存？</summary><p>资料会发送到本站核对，确认订单后加密暂存。商家最多可读取 24 小时，订单完成后删除。</p></details>` : sessionGuide;
 }
@@ -138,7 +139,7 @@ function bindVerify() {
     const original = input.value;
     const code = voucherCode(original);
     if (pendingCheck?.code !== code) {
-      pendingCheck = { code, promise: post("/api/voucher/check", { code }) };
+      pendingCheck = { code, promise: post("/api/voucher/check", { code, rechargeMethod: "session" }) };
     }
     const activeCheck = pendingCheck;
     let result;
@@ -232,7 +233,7 @@ function bindAccountCard() {
       const code = voucherCode(input.value);
       input.readOnly = true;
       try {
-        const result = await post("/api/voucher/check", { code });
+        const result = await post("/api/voucher/check", { code, rechargeMethod: "account" });
         if (generation !== formGeneration) return;
         currentCode = code;
         currentPlan = result.plan;

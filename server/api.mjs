@@ -151,7 +151,7 @@ function readSession(data) {
   return { token, email: emails[0], expiresAt: new Date(expires).toISOString() };
 }
 
-function rechargeMethod(value = "session") {
+function rechargeMethod(value) {
   if (value !== "session" && value !== "account") throw new ApiError(400, "请选择有效的充值通道。");
   return value;
 }
@@ -229,15 +229,16 @@ function orderView(row, admin = false) {
   };
 }
 
-async function issueVouchers(db, { plan, count }) {
+async function issueVouchers(db, { plan, count, rechargeMethod: selectedMethod }) {
+  const method = rechargeMethod(selectedMethod);
   if (!PLANS.has(plan)) throw new ApiError(400, "请选择有效套餐。");
   if (!Number.isInteger(count) || count < 1 || count > 100) throw new ApiError(400, "每次可生成 1 至 100 张卡密。");
   const codes = Array.from({ length: count }, generateCode);
   const hashes = await Promise.all(codes.map(hashCode));
   await db.prepare(
-    "INSERT INTO vouchers(code_hash,plan,issued_at) SELECT value,?,? FROM json_each(?)"
-  ).bind(plan, new Date().toISOString(), JSON.stringify(hashes)).run();
-  return { codes, plan };
+    "INSERT INTO vouchers(code_hash,plan,issued_at,recharge_method) SELECT value,?,?,? FROM json_each(?)"
+  ).bind(plan, new Date().toISOString(), method, JSON.stringify(hashes)).run();
+  return { codes, plan, rechargeMethod: method };
 }
 
 async function getVoucher(db, hash) {
@@ -247,9 +248,18 @@ async function getVoucher(db, hash) {
   return voucher;
 }
 
+function requireVoucherMethod(voucher, selectedMethod) {
+  const method = rechargeMethod(selectedMethod);
+  if (voucher.recharge_method !== method) {
+    const label = voucher.recharge_method === "session" ? "Session 充值" : "上号充值";
+    throw new ApiError(409, "该卡密仅适用于" + label + "通道，请切换后重试。");
+  }
+}
+
 async function createOrder(env, data, hash) {
   const db = env.DB;
   const voucher = await getVoucher(db, hash);
+  requireVoucherMethod(voucher, data.rechargeMethod);
   if (voucher.order_id) return { order: orderView(voucher) };
   const credential = readCredentialInput(data);
   const id = "GPT-" + crypto.randomUUID().replaceAll("-", "").toUpperCase();
@@ -257,16 +267,18 @@ async function createOrder(env, data, hash) {
   const encrypted = await encryptCredential(env, id, credential.plaintext);
   // The conditional update reserves the voucher and records the order in a single write.
   const row = await db.prepare(
-    "UPDATE vouchers SET order_id=?,account_email=?,recharge_method=?,status='pending',created_at=?,updated_at=?,session_ciphertext=?,session_expires_at=? " +
-    "WHERE code_hash=? AND order_id IS NULL RETURNING " + ORDER_FIELDS
-  ).bind(id, credential.email, credential.method, now, now, encrypted, credential.expiresAt, hash).first();
+    "UPDATE vouchers SET order_id=?,account_email=?,status='pending',created_at=?,updated_at=?,session_ciphertext=?,session_expires_at=? " +
+    "WHERE code_hash=? AND recharge_method=? AND order_id IS NULL RETURNING " + ORDER_FIELDS
+  ).bind(id, credential.email, now, now, encrypted, credential.expiresAt, hash, credential.method).first();
   if (row) return { order: orderView(row) };
   const existing = await getVoucher(db, hash);
+  requireVoucherMethod(existing, data.rechargeMethod);
   return { order: orderView(existing) };
 }
 
 async function previewOrder(db, data, hash) {
   const voucher = await getVoucher(db, hash);
+  requireVoucherMethod(voucher, data.rechargeMethod);
   if (voucher.order_id) {
     const order = orderView(voucher);
     return { plan: voucher.plan, email: order.email, rechargeMethod: order.rechargeMethod, order };
@@ -369,8 +381,11 @@ export async function handleApi(request, env) {
     if (path === "/api/orders/create") return response(await createOrder(env, data, hash));
     if (path === "/api/orders/preview") return response(await previewOrder(env.DB, data, hash));
     const voucher = await getVoucher(env.DB, hash);
+    if (path === "/api/voucher/check") {
+      requireVoucherMethod(voucher, data.rechargeMethod);
+      return response({ plan: voucher.plan, rechargeMethod: voucher.recharge_method, order: voucher.order_id ? orderView(voucher) : null });
+    }
     const order = voucher.order_id ? orderView(voucher) : null;
-    if (path === "/api/voucher/check") return response({ plan: voucher.plan, order });
     if (!order) throw new ApiError(404, "这张卡密还没有订单。");
     return response({ order });
   } catch (err) {

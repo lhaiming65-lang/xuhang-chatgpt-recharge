@@ -55,6 +55,7 @@ button:disabled { opacity: .48; cursor: default; }
 .feedback:empty { display: none; }
 .feedback.error { color: #a12b37; }
 .result { border-top: 1px solid var(--line); margin-top: 1.2rem; }
+.issue-result-summary { color: #3f4784; background: #f1f2ff; border-radius: .5rem; padding: .65rem .8rem; font-size: .875rem; line-height: 1.6; margin: 0 0 .65rem; }
 textarea { font-family: ui-monospace, Consolas, monospace; resize: vertical; }
 .section-head { justify-content: space-between; }
 .filters { margin: 1.5rem 0 1rem; gap: .7rem; flex-wrap: wrap; }

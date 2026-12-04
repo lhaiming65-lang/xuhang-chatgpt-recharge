@@ -35,6 +35,12 @@
         <section class="panel issue" aria-labelledby="issue-title">
           <h2 id="issue-title">生成卡密</h2>
           <form id="issue-form">
+            <label for="issue-method">充值通道</label>
+            <select id="issue-method" required aria-describedby="issue-method-hint">
+              <option value="" disabled selected>请选择充值通道</option>
+              <option value="session">Session 充值</option><option value="account">上号充值</option>
+            </select>
+            <p class="hint" id="issue-method-hint">卡密生成后，充值通道与套餐即固定。</p>
             <label for="plan">订阅套餐</label>
             <select id="plan"><option>ChatGPT Plus</option><option>ChatGPT Pro</option></select>
             <label for="count">生成数量</label>
@@ -45,7 +51,8 @@
           <p class="feedback" role="status" id="issue-feedback"></p>
           <div class="result" id="codes-panel" hidden>
             <label for="codes">本次生成的卡密</label>
-            <textarea id="codes" readonly spellcheck="false" rows="5"></textarea>
+            <p class="issue-result-summary" id="codes-summary"></p>
+            <textarea id="codes" readonly spellcheck="false" rows="5" aria-describedby="codes-summary"></textarea>
             <p class="hint">请先复制保存。离开页面后将无法再次查看完整卡密。</p>
             <button type="button" id="copy" class="secondary">复制全部卡密</button>
           </div>

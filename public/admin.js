@@ -39,6 +39,7 @@
     field("login-form").reset();
     field("issue-form").reset();
     field("codes").value = "";
+    field("codes-summary").textContent = "";
     field("codes-panel").hidden = true;
     field("orders").replaceChildren();
     field("filter").value = "";
@@ -265,7 +266,7 @@
       field("workspace").hidden = false;
       field("logout").hidden = false;
       field("login-panel").hidden = true;
-      field("plan").focus();
+      field("issue-method").focus();
     } catch (error) {
       if (attempt === generation) feedback("login-feedback", errorText(error), true);
     } finally {
@@ -283,16 +284,24 @@
   field("issue-form").addEventListener("submit", async (event) => {
     event.preventDefault();
     if (field("issue").disabled) return;
+    if (!field("issue-form").reportValidity()) return;
+    const method = field("issue-method").value;
+    if (!Object.hasOwn(methodNames, method)) {
+      feedback("issue-feedback", "请选择本批卡密的充值通道。", true);
+      field("issue-method").focus();
+      return;
+    }
     if (field("codes").value && !window.confirm("新卡密将替换上次结果。确认已保存上次生成的卡密？")) return;
     const current = generation;
     field("issue").disabled = true;
     feedback("issue-feedback", "正在生成卡密…");
     try {
-      const data = await post("vouchers", { plan: field("plan").value, count: Number(field("count").value) });
+      const data = await post("vouchers", { rechargeMethod: method, plan: field("plan").value, count: Number(field("count").value) });
       if (current !== generation) return;
       field("codes").value = data.codes.join("\n");
+      field("codes-summary").textContent = methodNames[data.rechargeMethod] + " · " + data.plan + " · " + data.codes.length + " 张，通道与套餐已固定";
       field("codes-panel").hidden = false;
-      feedback("issue-feedback", "已生成 " + data.codes.length + " 张 " + data.plan + " 卡密。");
+      feedback("issue-feedback", "卡密已生成，请复制保存本次结果。");
     } catch (error) {
       if (current === generation) feedback("issue-feedback", errorText(error), true);
     } finally {
