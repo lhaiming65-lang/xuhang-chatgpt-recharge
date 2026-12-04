@@ -22,10 +22,24 @@ function sessionData(code, email = "alice@example.com") {
   }), consent: true };
 }
 
+async function testVerifier({phase}) {
+  return phase==="baseline" ? {snapshot:{active:false,plan:"free",startTime:null,expiresAt:null}} : {active:true};
+}
+
+async function prepareBaseline(env,id) {
+  env.verifySubscription=testVerifier;
+  const response=await handleApi(new Request("https://shop.test/api/admin/baseline",{
+    method:"POST",headers:{"Content-Type":"application/json",Authorization:"Bearer "+env.ADMIN_TOKEN},body:JSON.stringify({id})
+  }),env);
+  assert.equal(response.status,200);
+  assert.equal((await response.json()).order.baselineReady,true);
+}
+
 test("发卡、并发核销、进度查询和持久化", async t => {
   const dir = mkdtempSync(join(tmpdir(), "recharge-test-"));
   const filename = join(dir, "orders.sqlite");
   const env = { DB: openDatabase(filename), ADMIN_TOKEN: randomBytes(32).toString("hex"), SESSION_ENCRYPTION_KEY: randomBytes(32).toString("hex") };
+  env.verifySubscription = testVerifier;
   t.after(() => { env.DB.close(); rmSync(dir, { recursive: true, force: true }); });
   async function post(path, data, { admin, origin } = {}) {
     const headers = { "Content-Type": "application/json" };
@@ -69,6 +83,7 @@ test("发卡、并发核销、进度查询和持久化", async t => {
   assert(!JSON.stringify(stored).includes(token));
   assert(stored.session_ciphertext.startsWith("v1."));
   assert.equal((await post("admin/credential", { id })).status, 401);
+  await prepareBaseline(env,id);
   const retrieved = await post("admin/credential", { id }, { admin:true });
   assert.equal(retrieved.data.accessToken, token);
   assert.equal(retrieved.headers.get("cache-control"), "no-store");
@@ -111,7 +126,7 @@ test("历史库升级、登录信息解析和凭据的有效期与绑定", async
     }), env);
     return { status:res.status, data:await res.json() };
   }
-  assert.equal((await env.DB.prepare("PRAGMA user_version").first()).user_version, 4);
+  assert.equal((await env.DB.prepare("PRAGMA user_version").first()).user_version, 5);
   assert.equal((await post("orders/lookup", { code:oldCode })).data.order.id, oldId);
   assert.equal((await post("orders/create", { code:oldCode, rechargeMethod:"session", email:"legacy@example.com" })).data.order.id, oldId);
   const legacyRow = (await post("admin/orders", {}, true)).data.orders[0];
@@ -134,6 +149,8 @@ test("历史库升级、登录信息解析和凭据的有效期与绑定", async
   const raw = syntheticToken("raw@example.com");
   const first = (await post("orders/create", { ...data, sessionInfo:JSON.stringify({accessToken:opaque,user:{email:"opaque@example.com"}}) })).data.order;
   const second = (await post("orders/create", {code:codes[1],rechargeMethod:"session",sessionInfo:raw,consent:true})).data.order;
+  await prepareBaseline(env,first.id);
+  await prepareBaseline(env,second.id);
   assert.equal((await post("admin/credential", {id:first.id},true)).data.accessToken, opaque);
   assert.equal((await post("admin/credential", {id:second.id},true)).data.accessToken, raw);
   const stored = await env.DB.prepare("SELECT session_ciphertext,session_expires_at FROM vouchers WHERE order_id=?").bind(first.id).first();
@@ -222,6 +239,8 @@ test("账号通道加密、双通道并发核销及凭据清理", async t => {
   const credentials = (await post("admin/credential", {id:winner.id}, true)).data;
   assert.equal(credentials.rechargeMethod, winner.rechargeMethod);
   assert.equal((await env.DB.prepare("SELECT count(*) AS count FROM vouchers WHERE order_id=?").bind(winner.id).first()).count, 1);
+  env.BUCKET={get:async()=>({body:new Uint8Array(24)})};
+  await env.DB.prepare("UPDATE vouchers SET evidence_key='synthetic-test-proof',evidence_content_type='image/png' WHERE order_id=?").bind(created.id).run();
   await post("admin/update", {id:created.id,status:"completed"}, true);
   assert.equal((await post("admin/credential", {id:created.id}, true)).status, 409);
   assert.equal((await env.DB.prepare("SELECT session_ciphertext FROM vouchers WHERE order_id=?").bind(created.id).first()).session_ciphertext, null);
@@ -265,6 +284,7 @@ test("v2 历史 Token 密文升级后继续读取", async t => {
   const row = await env.DB.prepare("SELECT recharge_method,session_ciphertext FROM vouchers WHERE order_id=?").bind(id).first();
   assert.equal(row.recharge_method, "session");
   assert.equal(row.session_ciphertext, stored);
+  await prepareBaseline(env,id);
   const response = await handleApi(new Request("https://shop.test/api/admin/credential", {
     method:"POST",headers:{"Content-Type":"application/json",Authorization:"Bearer "+env.ADMIN_TOKEN},body:JSON.stringify({id}),
   }), env);
@@ -376,5 +396,6 @@ test("发卡永久绑定通道、历史保留与数据库防覆盖", async t => 
   assert.equal((await post("orders/lookup",{code:issuedSession.codes[0]})).data.order.id,orderIds[0]);
   assert.equal((await post("orders/lookup",{code:oldAccount})).data.order.id,oldOrderId);
   assert.equal((await post("admin/update",{id:orderIds[0],status:"processing"},true)).status,200);
+  await prepareBaseline(env,orderIds[0]);
   assert.equal((await post("admin/update",{id:orderIds[0],status:"completed"},true)).status,200);
 });

@@ -12,6 +12,7 @@ const queryForm = document.querySelector("#query-form");
 const queryInput = document.querySelector("#query-voucher");
 const queryError = document.querySelector("#query-error");
 const queryResult = document.querySelector("#query-result");
+const queryNotice = document.querySelector("#query-notice");
 let currentCode = "";
 let currentEmail = "";
 let currentSessionInfo = "";
@@ -19,8 +20,9 @@ let selectedMethod = "session";
 let currentAccount = null;
 let currentPlan = "";
 let viewingOrder = false;
-let queryGeneration = 0;
 let formGeneration = 0;
+let mainOrderWatcher = null;
+let queryOrderWatcher = null;
 const activeRequests = new Set();
 const methodNames = { session: "ChatGPT Session 充值", account: "ChatGPT 上号充值" };
 
@@ -38,8 +40,11 @@ function makeElement(tag, text, className) {
   return element;
 }
 
-async function post(path, payload) {
+async function post(path, payload, signal) {
   const controller = new AbortController();
+  const abort = () => controller.abort();
+  if (signal?.aborted) controller.abort();
+  else signal?.addEventListener("abort", abort, { once: true });
   const timeout = setTimeout(() => controller.abort(), 20000);
   activeRequests.add(controller);
   try {
@@ -66,8 +71,105 @@ async function post(path, payload) {
     throw error;
   } finally {
     clearTimeout(timeout);
+    signal?.removeEventListener("abort", abort);
     activeRequests.delete(controller);
   }
+}
+
+function orderIsTerminal(order) {
+  return Boolean(order && !["verifying", "verification_failed"].includes(order.deliveryStatus)
+    && ["completed", "failed"].includes(order.status));
+}
+
+// Each view owns its timer and request. Invalidating a view also discards late responses.
+function createOrderWatcher({ isActive, render, errorNode, noticeNode, button }) {
+  let code = "";
+  let order = null;
+  let signature = "";
+  let stopped = true;
+  let generation = 0;
+  let timer = null;
+  let controller = null;
+  let pending = null;
+  const canRun = () => !stopped && !document.hidden && isActive();
+
+  function notice() {
+    noticeNode.textContent = orderIsTerminal(order)
+      ? "订单处理已结束，自动更新已停止。仍可手动查询。"
+      : "每 5 秒自动更新订单状态，可随时手动查询。";
+  }
+
+  function pause() {
+    generation++;
+    clearTimeout(timer);
+    timer = null;
+    controller?.abort();
+    controller = null;
+    pending = null;
+    button.removeAttribute("aria-busy");
+  }
+
+  function schedule() {
+    clearTimeout(timer);
+    if (canRun() && !orderIsTerminal(order)) timer = setTimeout(refresh, 5000);
+  }
+
+  function refresh() {
+    if (!canRun() || pending) return pending;
+    clearTimeout(timer);
+    timer = null;
+    const version = generation;
+    const request = new AbortController();
+    controller = request;
+    button.setAttribute("aria-busy", "true");
+    pending = (async () => {
+      try {
+        const result = await post("/api/orders/lookup", { code }, request.signal);
+        if (version !== generation || !canRun()) return;
+        if (!result.order) throw new Error("暂未获取到订单状态。");
+        order = result.order;
+        const nextSignature = JSON.stringify(order);
+        if (signature !== nextSignature) {
+          render(order);
+          signature = nextSignature;
+        }
+        errorNode.textContent = "";
+      } catch (error) {
+        if (version !== generation || !canRun()) return;
+        errorNode.textContent = (error.message || "暂时无法更新订单状态。")
+          + (orderIsTerminal(order) ? " 可点击查询按钮重试。" : " 系统会自动重试，也可点击查询按钮重试。");
+      } finally {
+        if (version === generation) {
+          pending = null;
+          controller = null;
+          button.removeAttribute("aria-busy");
+          notice();
+          schedule();
+        }
+      }
+    })();
+    return pending;
+  }
+
+  return {
+    get code() { return code; },
+    start(nextCode, initialOrder = null) {
+      pause();
+      code = nextCode;
+      order = initialOrder;
+      signature = initialOrder ? JSON.stringify(initialOrder) : "";
+      stopped = false;
+      errorNode.textContent = "";
+      if (initialOrder) render(initialOrder);
+      notice();
+      if (initialOrder) schedule();
+      else refresh();
+    },
+    refresh,
+    pause,
+    resume() { if (canRun() && !orderIsTerminal(order)) refresh(); },
+    stop() { pause(); stopped = true; code = ""; order = null; },
+  };
 }
 
 function voucherCode(value) {
@@ -204,6 +306,8 @@ function bindVerify() {
 }
 
 function showVerify(restoreFields) {
+  mainOrderWatcher?.stop();
+  mainOrderWatcher = null;
   formGeneration++;
   viewingOrder = false;
   const previousCode = currentCode;
@@ -315,13 +419,16 @@ function showConfirmation(plan) {
         <h3 id="confirm-title" tabindex="-1">确认充值信息</h3>
         <dl><dt>充值方式</dt><dd id="confirm-method"></dd><dt>充值套餐</dt><dd id="confirm-plan"></dd><dt>账号邮箱</dt><dd id="confirm-email"></dd></dl>
       </section>
-      <p class="session-disclosure">请核对识别出的账号。提交后由商家处理充值，登录凭据加密暂存，商家最多可读取 24 小时，订单完成后删除。</p>
+      <p class="session-disclosure" id="confirm-disclosure"></p>
       <p class="error" aria-live="polite"></p>
       <div class="actions"><button type="button" class="secondary" id="back">返回修改</button><button type="submit" class="primary">确认并提交订单</button></div>
     </form>`;
   document.querySelector("#confirm-plan").textContent = plan;
   document.querySelector("#confirm-email").textContent = currentEmail;
   document.querySelector("#confirm-method").textContent = methodNames[selectedMethod];
+  document.querySelector("#confirm-disclosure").textContent = selectedMethod === "session"
+    ? "请核对识别出的账号。提交后由供应商处理充值；本站会将 Session 登录凭据提交给 cat.freespaces.app 的订阅查询服务，核对充值前后的会员套餐和到期时间。登录凭据加密暂存，供应商最多可读取 24 小时，订单完成后删除。"
+    : "请核对账号与套餐。提交后由供应商使用账号密码和 2FA 密钥登录充值。登录凭据加密暂存，供应商最多可读取 24 小时，订单完成后删除。";
   if (selectedMethod === "account") {
     const details = formContent.querySelector(".confirmation dl");
     for (const label of ["账号密码", "2FA 密钥"]) details.append(makeElement("dt", label), makeElement("dd", "••••••••"));
@@ -355,8 +462,15 @@ const dateFormatter = new Intl.DateTimeFormat("zh-CN", {
 });
 
 function orderCard(order) {
-  const [label, explanation] = Object.hasOwn(statuses, order.status)
+  let [label, explanation] = Object.hasOwn(statuses, order.status)
     ? statuses[order.status] : ["状态待确认", "请稍后重新查询订单。"];
+  if (order.deliveryStatus === "verifying") {
+    label = "正在核验充值";
+    explanation = "供应商已提交充值完成，系统正在核对充值前后的订阅状态。核验通过后才会显示已完成。";
+  } else if (order.deliveryStatus === "verification_failed") {
+    label = "充值待核实";
+    explanation = "供应商已提交完成，但系统暂未核验到账。订单仍在处理中，商家核实后将继续更新进度。";
+  }
   const card = makeElement("div", null, "result-card");
   const heading = makeElement("h3", label, "result-title");
   const details = makeElement("dl", null, "order-data");
@@ -371,23 +485,26 @@ function orderCard(order) {
 }
 
 function showOrder(order) {
+  mainOrderWatcher?.stop();
   formGeneration++;
   viewingOrder = true;
   clearCredentials();
   formContent.innerHTML = `
-    <div id="current-order" tabindex="-1" aria-live="polite"></div><p class="error" aria-live="polite"></p>
+    <div id="current-order" tabindex="-1" aria-live="polite"></div><p class="order-sync" id="order-notice"></p><p class="error" aria-live="polite"></p>
     <div class="actions"><button type="button" class="secondary" id="restart">兑换其他卡密</button><button type="button" class="primary" id="refresh">刷新订单状态</button></div>`;
   const container = formContent.querySelector("#current-order");
-  container.append(orderCard(order));
-  container.focus();
   document.querySelector("#restart").addEventListener("click", () => showVerify(false));
   const refresh = document.querySelector("#refresh");
-  refresh.addEventListener("click", () => {
-    perform(refresh, "正在查询…", formContent.querySelector(".error"), async () => {
-      const result = await post("/api/orders/lookup", { code: currentCode });
-      container.replaceChildren(orderCard(result.order));
-    });
+  mainOrderWatcher = createOrderWatcher({
+    isActive: () => viewingOrder && !queryDialog.open && container.isConnected,
+    render: nextOrder => container.replaceChildren(orderCard(nextOrder)),
+    errorNode: formContent.querySelector(".error"),
+    noticeNode: formContent.querySelector("#order-notice"),
+    button: refresh,
   });
+  mainOrderWatcher.start(currentCode, order);
+  refresh.addEventListener("click", () => mainOrderWatcher?.refresh());
+  container.focus();
 }
 
 document.addEventListener("click", event => {
@@ -396,7 +513,10 @@ document.addEventListener("click", event => {
     const dialog = document.querySelector("#" + trigger.dataset.open + "-dialog");
     if (dialog === queryDialog && viewingOrder) queryInput.value = currentCode;
     dialog.showModal();
-    if (dialog === queryDialog) queryInput.focus();
+    if (dialog === queryDialog) {
+      mainOrderWatcher?.pause();
+      queryInput.focus();
+    }
 });
 for (const dialog of document.querySelectorAll("dialog")) {
   dialog.querySelector(".close").addEventListener("click", () => dialog.close());
@@ -409,23 +529,42 @@ for (const dialog of document.querySelectorAll("dialog")) {
 }
 
 queryDialog.addEventListener("close", () => {
-  queryGeneration++;
+  queryOrderWatcher?.stop();
+  queryOrderWatcher = null;
   queryForm.reset();
   queryError.textContent = "";
   queryResult.replaceChildren();
+  queryNotice.textContent = "";
+  mainOrderWatcher?.resume();
+});
+queryInput.addEventListener("input", () => {
+  queryOrderWatcher?.stop();
+  queryOrderWatcher = null;
+  queryResult.replaceChildren();
+  queryError.textContent = "";
+  queryNotice.textContent = "";
 });
 queryForm.addEventListener("submit", event => {
   event.preventDefault();
-  const generation = queryGeneration;
-  queryResult.replaceChildren();
-  perform(queryForm.querySelector("button"), "正在查询…", queryError, async () => {
-    try {
-      const result = await post("/api/orders/lookup", { code: voucherCode(queryInput.value) });
-      if (generation === queryGeneration) queryResult.append(orderCard(result.order));
-    } catch (error) {
-      if (generation === queryGeneration) throw error;
+  try {
+    const code = voucherCode(queryInput.value);
+    if (queryOrderWatcher?.code === code) {
+      queryOrderWatcher.refresh();
+      return;
     }
-  });
+    queryOrderWatcher?.stop();
+    queryResult.replaceChildren();
+    queryOrderWatcher = createOrderWatcher({
+      isActive: () => queryDialog.open,
+      render: order => queryResult.replaceChildren(orderCard(order)),
+      errorNode: queryError,
+      noticeNode: queryNotice,
+      button: queryForm.querySelector("button"),
+    });
+    queryOrderWatcher.start(code);
+  } catch (error) {
+    queryError.textContent = error.message;
+  }
 });
 for (const button of methodButtons) {
   button.addEventListener("click", () => {
@@ -440,7 +579,11 @@ bindVerify();
 
 window.addEventListener("pagehide", () => {
   formGeneration++;
-  queryGeneration++;
+  mainOrderWatcher?.stop();
+  queryOrderWatcher?.stop();
+  mainOrderWatcher = null;
+  queryOrderWatcher = null;
+  if (queryDialog.open) queryDialog.close();
   for (const controller of activeRequests) controller.abort();
   activeRequests.clear();
   currentCode = "";
@@ -450,4 +593,10 @@ window.addEventListener("pagehide", () => {
 });
 window.addEventListener("pageshow", event => {
   if (event.persisted) showVerify(false);
+});
+document.addEventListener("visibilitychange", () => {
+  for (const watcher of [mainOrderWatcher, queryOrderWatcher]) {
+    if (document.hidden) watcher?.pause();
+    else watcher?.resume();
+  }
 });

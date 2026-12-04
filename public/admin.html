@@ -5,32 +5,33 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="robots" content="noindex,nofollow">
   <meta name="referrer" content="no-referrer">
-  <title>运营后台 · 续航</title>
+  <title>超级管理员 · 续航</title>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/admin.css">
   <script src="/admin.js" defer></script>
 </head>
-<body>
+<body data-role="admin">
   <header class="mast">
     <div class="wrap mast-inner">
       <a class="brand" href="/" aria-label="续航充值中心"><span class="brand-tile" aria-hidden="true"><svg viewBox="0 0 36 36" width="29" height="29"><path fill="currentColor" d="m5 11 13-7 13 7-13 7-13-7Zm0 7 5.7-3.1 7.3 4 7.3-4L31 18l-13 7-13-7Zm0 7 5.7-3.1 7.3 4 7.3-4L31 25l-13 7-13-7Z"/></svg></span>续航</a>
-      <span class="divider"></span><span class="mast-title">运营后台</span>
-      <nav aria-label="后台导航"><a href="/">返回充值中心</a><button id="logout" class="quiet" type="button" hidden>退出</button></nav>
+      <span class="divider"></span><span class="mast-title">超级管理员</span>
+      <nav aria-label="后台导航"><a href="/supplier">供应商入口</a><a href="/">充值中心</a><button id="logout" class="quiet" type="button" hidden>退出</button></nav>
     </div>
   </header>
   <main class="wrap">
     <section id="login-panel" class="panel login-panel" aria-labelledby="login-title">
-      <h1 id="login-title">运营登录</h1>
-      <p class="intro">输入运营密钥，管理 ChatGPT 卡密与充值订单。</p>
+      <h1 id="login-title">超级管理员登录</h1>
+      <p class="intro">管理供应商、发放卡密并查看全部订单。</p>
       <form id="login-form">
-        <label for="access-key">运营密钥</label>
+        <label for="access-key">管理员密钥</label>
         <input id="access-key" type="password" autocomplete="off" spellcheck="false" required>
         <button id="login" class="primary" type="submit">进入后台</button>
         <p class="feedback" role="status" id="login-feedback"></p>
       </form>
     </section>
     <div id="workspace" hidden>
-      <h1>ChatGPT 运营后台</h1>
+      <div class="dashboard-head"><div><p class="eyebrow" id="identity">超级管理员</p><h1>充值运营中心</h1></div><p class="sync-state" id="sync-state" role="status">每 5 秒同步订单</p></div>
+      <div class="metrics" aria-label="订单概览"><div><span>待领取</span><strong id="metric-queue">—</strong></div><div><span>全部订单</span><strong id="metric-mine">—</strong></div><div><span>处理中</span><strong id="metric-processing">—</strong></div><div><span>已完成</span><strong id="metric-completed">—</strong></div></div>
       <div class="columns">
         <section class="panel issue" aria-labelledby="issue-title">
           <h2 id="issue-title">生成卡密</h2>
@@ -59,6 +60,7 @@
         </section>
         <section class="panel queue" aria-labelledby="orders-title">
           <div class="section-head"><h2 id="orders-title">充值订单</h2><button type="button" id="reload" class="secondary">刷新订单</button></div>
+          <div class="queue-tabs" aria-label="订单范围"><button type="button" data-scope="all" class="selected">全部订单</button><button type="button" data-scope="queue">待领取</button></div>
           <div class="filters"><label for="filter">订单状态</label><select id="filter">
             <option value="">全部状态</option><option value="pending">待处理</option><option value="processing">处理中</option>
             <option value="completed">已完成</option><option value="failed">失败</option>
@@ -73,6 +75,17 @@
           <div class="pager"><button type="button" id="previous" class="secondary">上一页</button><span id="page-count"></span><button type="button" id="next" class="secondary">下一页</button></div>
         </section>
       </div>
+      <section id="supplier-management" class="panel supplier-management" aria-labelledby="supplier-title">
+        <div class="section-head"><div><h2 id="supplier-title">供应商账户</h2><p class="hint">为供应商创建独立登录账号并管理访问权限。</p></div><button type="button" id="suppliers-reload" class="secondary">刷新账户</button></div>
+        <form id="supplier-create-form" class="supplier-create-form">
+          <div><label for="supplier-name">供应商名称</label><input id="supplier-name" maxlength="80" required autocomplete="off"></div>
+          <div><label for="supplier-username">登录用户名</label><input id="supplier-username" maxlength="64" required autocomplete="off" spellcheck="false"></div>
+          <div><label for="supplier-password">初始密码</label><input id="supplier-password" type="password" minlength="10" maxlength="128" required autocomplete="new-password"></div>
+          <button class="primary" id="supplier-create" type="submit">创建供应商</button>
+        </form>
+        <p class="feedback" id="suppliers-feedback" role="status"></p>
+        <div class="table-scroll"><table><thead><tr><th>供应商</th><th>登录用户名</th><th>状态</th><th>操作</th></tr></thead><tbody id="suppliers"></tbody></table></div>
+      </section>
     </div>
   </main>
   <dialog id="confirm-dialog" aria-labelledby="confirm-title" aria-describedby="confirm-note">
@@ -99,9 +112,26 @@
       <label for="credential-two-factor">2FA 密钥（种子）</label>
       <input id="credential-two-factor" type="password" readonly autocomplete="off" spellcheck="false">
       <div class="credential-field-actions"><button id="credential-two-factor-reveal" class="secondary" type="button" aria-controls="credential-two-factor" aria-pressed="false" disabled>显示密钥</button><button id="credential-two-factor-copy" class="secondary" type="button" disabled>复制密钥</button></div>
+      <div class="totp-panel"><span>当前动态验证码</span><strong id="credential-totp">—</strong><small id="totp-countdown"></small><button type="button" id="totp-copy" class="secondary" disabled>复制验证码</button></div>
     </div>
     <p class="feedback" id="credential-feedback" role="status"></p>
     <div class="dialog-actions"><button class="secondary" type="button" id="credential-close">关闭并清空</button><button class="primary" type="button" id="credential-copy" disabled>复制凭据</button></div>
   </dialog>
+  <dialog id="evidence-dialog" aria-labelledby="evidence-title">
+    <h2 id="evidence-title">充值凭证</h2><p class="hint" id="evidence-order"></p>
+    <div id="evidence-existing" hidden><img id="evidence-image" alt="本订单的充值凭证截图"></div>
+    <form id="evidence-form">
+      <label for="evidence-file">上传充值截图</label><input id="evidence-file" type="file" accept="image/png,image/jpeg,image/webp" required>
+      <p class="hint">支持 PNG、JPEG、WebP，最多 5 MB。上号订单须提交截图后确认完成。</p>
+      <button id="evidence-upload" type="submit" class="primary">保存充值截图</button>
+    </form>
+    <p class="feedback" id="evidence-feedback" role="status"></p>
+    <div class="dialog-actions"><button id="evidence-close" type="button" class="secondary">关闭</button><button id="evidence-complete" type="button" class="primary">提交充值结果</button></div>
+  </dialog>
+  <dialog id="supplier-reset-dialog" aria-labelledby="supplier-reset-title">
+    <h2 id="supplier-reset-title">重置供应商密码</h2><p class="hint" id="supplier-reset-name"></p>
+    <form id="supplier-reset-form"><label for="supplier-new-password">新密码</label><input id="supplier-new-password" type="password" minlength="10" maxlength="128" required autocomplete="new-password"><p class="feedback" id="supplier-reset-feedback" role="status"></p><div class="dialog-actions"><button id="supplier-reset-cancel" type="button" class="secondary">取消</button><button id="supplier-reset-save" type="submit" class="primary">重置密码</button></div></form>
+  </dialog>
+  <dialog id="assign-dialog" aria-labelledby="assign-title"><h2 id="assign-title">指派订单</h2><p class="hint" id="assign-order"></p><form id="assign-form"><label for="assign-supplier">接单供应商</label><select id="assign-supplier"></select><p class="feedback" id="assign-feedback" role="status"></p><div class="dialog-actions"><button id="assign-cancel" class="secondary" type="button">取消</button><button id="assign-save" class="primary" type="submit">确认指派</button></div></form></dialog>
 </body>
 </html>

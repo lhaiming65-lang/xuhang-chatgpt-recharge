@@ -1,4 +1,7 @@
-const routeAliases = { "/": "/index.html", "/admin": "/admin.html", "/admin/": "/admin.html" };
+const routeAliases = {
+  "/": "/index.html", "/admin": "/admin.html", "/admin/": "/admin.html",
+  "/supplier": "/supplier.html", "/supplier/": "/supplier.html"
+};
 const contentTypes = {
   html: "text/html; charset=utf-8", css: "text/css; charset=utf-8",
   js: "text/javascript; charset=utf-8", svg: "image/svg+xml"
@@ -28,7 +31,7 @@ export async function dispatch(request, env, api, assets) {
   const ext = path.split(".").pop();
   const headers = {
     "Content-Type": contentTypes[ext],
-    "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; form-action 'self'; base-uri 'none'; object-src 'none'",
+    "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; form-action 'self'; base-uri 'none'; object-src 'none'",
     "Cache-Control": "no-cache",
     "Referrer-Policy": "no-referrer", "X-Content-Type-Options": "nosniff"
   };

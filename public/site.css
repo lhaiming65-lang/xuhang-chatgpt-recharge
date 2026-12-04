@@ -92,6 +92,7 @@ h2 { color: var(--ink); font-size: 1.32rem; letter-spacing: -.04em; line-height:
 #session-info::placeholder { color: #758397; }
 #session-info:focus { outline: 0; border-color: #416ced; box-shadow: 0 0 0 3px #416ced19; }
 .session-disclosure { margin-top: 12px; color: #56657e; font-size: .875rem; line-height: 1.6; }
+.session-disclosure a { color: #3159b8; text-decoration: underline; text-underline-offset: 3px; overflow-wrap: anywhere; }
 .consent-label { display: flex; align-items: flex-start; gap: 9px; margin: 17px 0 0; font-size: .9rem; line-height: 1.6; font-weight: 400; }
 .consent-label input { flex: none; margin: 4px 0 0; width: 18px; height: 18px; accent-color: #315ce3; }
 .account-plan { display: flex; justify-content: space-between; gap: 15px; padding: 12px 14px; margin-bottom: 20px; border-radius: 10px; background: #f0f5ff; color: #375985; font-size: .9rem; }
@@ -162,6 +163,8 @@ summary { cursor: pointer; font-weight: 600; }
 .result-title { display:flex; align-items:center; gap:8px; font-size: 1rem; }
 .result-title .icon { width:19px; color:#4167ce; }
 .result-description { line-height: 1.5; margin-top: 5px; font-size: .86rem; color:var(--muted); }
+.order-sync { margin-top: 10px; color: var(--muted); font-size: .875rem; line-height: 1.6; }
+.order-sync:empty { display: none; }
 .order-data { display:grid; grid-template-columns:auto 1fr; gap:9px 18px; border-top:1px solid var(--line); margin:14px 0 0; padding-top:13px; font-size:.87rem; }
 .order-data dt { color:var(--muted); }
 .order-data dd { margin:0; text-align:right; overflow-wrap:anywhere; }

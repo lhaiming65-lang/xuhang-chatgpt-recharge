@@ -1,0 +1,3 @@
+body[data-role="supplier"] .columns { grid-template-columns: minmax(0,1fr); }
+body[data-role="supplier"] .wrap { max-width: 1220px; }
+body[data-role="supplier"] .login-panel { margin-top: 9vh; }

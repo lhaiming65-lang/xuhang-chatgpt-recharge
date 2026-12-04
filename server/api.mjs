@@ -7,11 +7,22 @@ const TRANSITIONS = {
   failed: ["pending"],
 };
 const ORDER_FIELDS = "order_id, plan, account_email, recharge_method, status, created_at, updated_at, " +
-  "(session_ciphertext IS NOT NULL) AS has_session, session_expires_at";
+  "(session_ciphertext IS NOT NULL) AS has_session, session_expires_at, supplier_id, delivery_status, " +
+  "(evidence_key IS NOT NULL) AS has_evidence, verification_message, verification_expires_at, " +
+  "(verify_baseline IS NOT NULL) AS baseline_ready, baseline_message, baseline_expires_at";
 const ROUTES = new Set([
   "/api/voucher/check", "/api/orders/preview", "/api/orders/create", "/api/orders/lookup",
   "/api/admin/vouchers", "/api/admin/orders", "/api/admin/update", "/api/admin/credential",
+  "/api/admin/me", "/api/admin/suppliers", "/api/admin/claim", "/api/admin/assign", "/api/admin/evidence",
+  "/api/supplier/login", "/api/admin/logout",
+  "/api/admin/baseline",
 ]);
+const ACTIVE_ACTOR_SQL = "(? IS NULL OR EXISTS (SELECT 1 FROM supplier_sessions ss JOIN suppliers s ON s.id=ss.supplier_id " +
+  "WHERE ss.token_hash=? AND ss.supplier_id=? AND ss.expires_at>? AND s.disabled=0 AND ss.password_version=s.password_salt))";
+
+function actorSqlArgs(actor) {
+  return [actor.supplierId,actor.tokenHash||"",actor.supplierId,new Date().toISOString()];
+}
 
 class ApiError extends Error {
   constructor(status, message) {
@@ -68,7 +79,95 @@ async function requireAdmin(request, env) {
   const [expected, actual] = await Promise.all([sha256(env.ADMIN_TOKEN), sha256(provided)]);
   let diff = 0;
   for (let i = 0; i < expected.length; i++) diff |= expected[i] ^ actual[i];
-  if (diff !== 0) throw new ApiError(401, "管理密钥无效。");
+  if (diff === 0) return { role:"root",supplierId:null,name:"超级管理员" };
+  const tokenHash = Array.from(actual, n => n.toString(16).padStart(2,"0")).join("");
+  const session = await env.DB.prepare(
+    "SELECT suppliers.id,suppliers.name FROM supplier_sessions JOIN suppliers ON suppliers.id=supplier_sessions.supplier_id " +
+    "WHERE token_hash=? AND expires_at>? AND disabled=0 AND password_version=suppliers.password_salt"
+  ).bind(tokenHash,new Date().toISOString()).first();
+  if (!session) throw new ApiError(401, "登录凭据无效或已过期，请重新登录。");
+  return { role:"supplier",supplierId:session.id,name:session.name,tokenHash };
+}
+
+function requireRoot(actor) {
+  if (actor.role !== "root") throw new ApiError(403,"此操作需要超级管理员权限。");
+}
+
+async function actorActive(env, actor) {
+  if (actor.role === "root") return true;
+  const session = await env.DB.prepare(
+    "SELECT suppliers.id FROM supplier_sessions JOIN suppliers ON suppliers.id=supplier_sessions.supplier_id " +
+    "WHERE token_hash=? AND supplier_id=? AND expires_at>? AND disabled=0 AND password_version=suppliers.password_salt"
+  ).bind(actor.tokenHash, actor.supplierId, new Date().toISOString()).first();
+  return Boolean(session);
+}
+
+async function requireActiveActor(env, actor) {
+  if (!await actorActive(env, actor)) throw new ApiError(401, "登录凭据已失效，请重新登录。");
+}
+
+async function passwordHash(password, salt) {
+  const key = await crypto.subtle.importKey("raw",new TextEncoder().encode(password),"PBKDF2",false,["deriveBits"]);
+  const bits = await crypto.subtle.deriveBits({name:"PBKDF2",hash:"SHA-256",iterations:100000,salt:new TextEncoder().encode(salt)},key,256);
+  return base64(new Uint8Array(bits));
+}
+
+function supplierPassword(password) {
+  if (typeof password !== "string" || password.length < 10 || password.length > 128) throw new ApiError(400,"供应商密码需要 10 至 128 个字符。");
+  return password;
+}
+
+async function supplierLogin(env, data, request) {
+  const username = typeof data.username === "string" ? data.username.trim().toLowerCase() : "";
+  const password = typeof data.password === "string" ? data.password : "";
+  if (!/^[a-z0-9_.-]{3,64}$/.test(username) || !password || password.length > 128) throw new ApiError(401,"用户名或密码不正确。");
+  const now = new Date().toISOString();
+  const reset = new Date(Date.now()+15*60*1000).toISOString();
+  const keys = ["user:"+username,"ip:"+(request.headers.get("cf-connecting-ip")||"local")];
+  for (const key of keys) {
+    const attempt = await env.DB.prepare(
+      "INSERT INTO supplier_login_attempts(key,attempts,reset_at) VALUES (?,1,?) " +
+      "ON CONFLICT(key) DO UPDATE SET attempts=CASE WHEN reset_at<=? THEN 1 ELSE attempts+1 END, " +
+      "reset_at=CASE WHEN reset_at<=? THEN excluded.reset_at ELSE reset_at END RETURNING attempts"
+    ).bind(key,reset,now,now).first();
+    if (attempt.attempts > (key.startsWith("user:")?10:60)) throw new ApiError(429,"登录尝试过多，请 15 分钟后重试。");
+  }
+  const supplier = await env.DB.prepare("SELECT * FROM suppliers WHERE username=?").bind(username).first();
+  const actual = await passwordHash(password,supplier?.password_salt||"unregistered-supplier-salt");
+  if (!supplier || supplier.disabled || actual !== supplier.password_hash) throw new ApiError(401,"用户名或密码不正确。");
+  const token = "supplier_"+base64(crypto.getRandomValues(new Uint8Array(32))).replaceAll("+","-").replaceAll("/","_").replaceAll("=","");
+  const hash = Array.from(await sha256(token),n=>n.toString(16).padStart(2,"0")).join("");
+  const expiresAt = new Date(Date.now()+8*60*60*1000).toISOString();
+  await env.DB.prepare("INSERT INTO supplier_sessions(token_hash,supplier_id,password_version,expires_at) VALUES (?,?,?,?)").bind(hash,supplier.id,supplier.password_salt,expiresAt).run();
+  return {token,expiresAt,role:"supplier",supplier:{id:supplier.id,name:supplier.name}};
+}
+
+async function manageSuppliers(env, data, actor) {
+  requireRoot(actor);
+  if (data.action === "create") {
+    const username = typeof data.username === "string" ? data.username.trim().toLowerCase() : "";
+    const name = typeof data.name === "string" ? data.name.trim() : "";
+    if (!/^[a-z0-9_.-]{3,64}$/.test(username) || !name || name.length>100) throw new ApiError(400,"请填写有效用户名和供应商名称。");
+    const salt=base64(crypto.getRandomValues(new Uint8Array(16)));
+    const hash=await passwordHash(supplierPassword(data.password),salt);
+    const created=await env.DB.prepare("INSERT INTO suppliers(id,username,name,password_hash,password_salt,created_at) VALUES (?,?,?,?,?,?) ON CONFLICT(username) DO NOTHING RETURNING id")
+      .bind("SUP-"+crypto.randomUUID(),username,name,hash,salt,new Date().toISOString()).first();
+    if (!created) throw new ApiError(409,"供应商用户名已存在。");
+  } else if (["disable","enable","resetPassword"].includes(data.action)) {
+    if (typeof data.id!=="string") throw new ApiError(400,"供应商编号无效。");
+    let changed;
+    if (data.action === "resetPassword") {
+      const salt=base64(crypto.getRandomValues(new Uint8Array(16)));
+      const hash=await passwordHash(supplierPassword(data.password),salt);
+      changed=await env.DB.prepare("UPDATE suppliers SET password_hash=?,password_salt=? WHERE id=? RETURNING id").bind(hash,salt,data.id).first();
+    } else {
+      changed=await env.DB.prepare("UPDATE suppliers SET disabled=? WHERE id=? RETURNING id").bind(data.action==="disable"?1:0,data.id).first();
+    }
+    if (!changed) throw new ApiError(404,"未找到此供应商。");
+    if (data.action!=="enable") await env.DB.prepare("DELETE FROM supplier_sessions WHERE supplier_id=?").bind(data.id).run();
+  } else if (data.action!=="list") throw new ApiError(400,"请选择有效的供应商操作。");
+  const rows=await env.DB.prepare("SELECT id,username,name,disabled,created_at FROM suppliers ORDER BY created_at DESC,id DESC").all();
+  return {suppliers:rows.results.map(row=>({id:row.id,username:row.username,name:row.name,disabled:Boolean(row.disabled),createdAt:row.created_at}))};
 }
 
 function generateCode() {
@@ -216,14 +315,19 @@ async function decryptCredential(env, orderId, stored) {
   return new TextDecoder().decode(bytes);
 }
 
-function orderView(row, admin = false) {
+function orderView(row, actor = null) {
   const email = row.account_email;
+  const canManage = Boolean(actor && (actor.role==="root" || row.supplier_id===actor.supplierId));
   return {
     id: row.order_id, plan: row.plan, rechargeMethod: row.recharge_method,
-    email: admin ? email : email.charAt(0) + "***" + email.slice(email.indexOf("@")),
+    email: canManage ? email : email.charAt(0) + "***" + email.slice(email.indexOf("@")),
     status: row.status, createdAt: row.created_at, updatedAt: row.updated_at,
-    ...(admin ? {
-      hasCredential: Boolean(row.has_session) && ["pending", "processing"].includes(row.status) && row.session_expires_at > new Date().toISOString(),
+    deliveryStatus: row.delivery_status, hasEvidence:Boolean(row.has_evidence),
+    verificationMessage: row.verification_message || "",
+    ...(actor ? {
+      supplierId:row.supplier_id,canManage,
+      baselineReady:Boolean(row.baseline_ready),baselineMessage:row.baseline_message||"",
+      hasCredential: canManage && Boolean(row.has_session) && (row.recharge_method!=="session" || Boolean(row.baseline_ready)) && ["pending", "processing"].includes(row.status) && row.session_expires_at > new Date().toISOString(),
       credentialExpiresAt: row.session_expires_at,
     } : {}),
   };
@@ -287,12 +391,14 @@ async function previewOrder(db, data, hash) {
   return { plan: voucher.plan, email: credential.email, rechargeMethod: credential.method, order: null };
 }
 
-async function getCredential(env, { id }) {
+async function getCredential(env, { id }, actor, forBaseline=false) {
   if (typeof id !== "string" || !/^GPT-[0-9A-F]{32}$/.test(id)) throw new ApiError(400, "订单编号无效。");
   const row = await env.DB.prepare(
-    "SELECT status,recharge_method,session_ciphertext,session_expires_at FROM vouchers WHERE order_id=?"
+    "SELECT status,recharge_method,session_ciphertext,session_expires_at,supplier_id,verify_baseline FROM vouchers WHERE order_id=?"
   ).bind(id).first();
   if (!row) throw new ApiError(404, "未找到此订单。");
+  assertOrderAccess(row,actor);
+  if(row.recharge_method==="session" && !row.verify_baseline && !forBaseline) throw new ApiError(409,"请先记录充值前订阅状态，再读取凭据处理充值。");
   if (!["pending", "processing"].includes(row.status) || !row.session_ciphertext || row.session_expires_at <= new Date().toISOString()) {
     throw new ApiError(409, "此订单没有可读取的有效期内登录凭据。");
   }
@@ -300,9 +406,10 @@ async function getCredential(env, { id }) {
   // Recheck after decryption so a concurrent completion cannot release a cleared credential.
   const stillActive = await env.DB.prepare(
     "SELECT order_id FROM vouchers WHERE order_id=? AND status IN ('pending','processing') " +
-    "AND session_ciphertext=? AND session_expires_at>?"
-  ).bind(id, row.session_ciphertext, new Date().toISOString()).first();
+    "AND session_ciphertext=? AND session_expires_at>? AND (? IS NULL OR supplier_id=?)"
+  ).bind(id, row.session_ciphertext, new Date().toISOString(),actor.supplierId,actor.supplierId).first();
   if (!stillActive) throw new ApiError(409, "订单或登录凭据已有变更，请刷新列表。");
+  await requireActiveActor(env,actor);
   if (row.recharge_method === "account") {
     const account = JSON.parse(plaintext);
     return {
@@ -317,10 +424,17 @@ function isStatus(value) {
   return typeof value === "string" && Object.hasOwn(TRANSITIONS, value);
 }
 
-async function listOrders(db, { status, rechargeMethod: method, limit = 100, cursor }) {
+async function listOrders(db, { status, rechargeMethod: method, limit = 100, cursor, scope="all" }, actor) {
   if (!Number.isInteger(limit) || limit < 1 || limit > 100) throw new ApiError(400, "每页订单数应在 1 至 100 之间。");
   const where = ["order_id IS NOT NULL"];
   const args = [];
+  if (!["all","queue","mine"].includes(scope)) throw new ApiError(400,"订单范围无效。");
+  if (actor.role==="supplier") {
+    where.push("(supplier_id=? OR (supplier_id IS NULL AND status='pending'))");
+    args.push(actor.supplierId);
+  }
+  if (scope==="queue") where.push("supplier_id IS NULL AND status='pending'");
+  if (scope==="mine") { where.push("supplier_id=?");args.push(actor.supplierId); }
   if (status !== undefined) {
     if (!isStatus(status)) throw new ApiError(400, "订单状态无效。");
     where.push("status=?");
@@ -340,43 +454,237 @@ async function listOrders(db, { status, rechargeMethod: method, limit = 100, cur
     "SELECT " + ORDER_FIELDS + " FROM vouchers WHERE " + where.join(" AND ") +
     " ORDER BY created_at DESC,order_id DESC LIMIT ?"
   ).bind(...args, limit + 1).all();
-  const orders = result.results.slice(0, limit).map(row => orderView(row, true));
+  const orders = result.results.slice(0, limit).map(row => orderView(row, actor));
   const last = orders.at(-1);
-  return { orders, nextCursor: result.results.length > limit ? last.createdAt + "/" + last.id : null };
+  const countRow=await db.prepare(
+    "SELECT count(*) AS total,coalesce(sum(status='pending'),0) AS pending,coalesce(sum(status='processing'),0) AS processing,"+
+    "coalesce(sum(status='completed'),0) AS completed,coalesce(sum(status='failed'),0) AS failed,"+
+    "coalesce(sum(delivery_status='verifying'),0) AS verifying,coalesce(sum(supplier_id IS NULL AND status='pending'),0) AS queue,"+
+    "coalesce(sum(supplier_id=?),0) AS mine FROM vouchers WHERE order_id IS NOT NULL " +
+    "AND (? IS NULL OR supplier_id=? OR (supplier_id IS NULL AND status='pending'))"
+  ).bind(actor.supplierId,actor.supplierId,actor.supplierId).first();
+  return { orders, nextCursor: result.results.length > limit ? last.createdAt + "/" + last.id : null, counts:countRow,role:actor.role,supplierId:actor.supplierId };
 }
 
-async function updateOrder(db, { id, status }) {
+function assertOrderAccess(row, actor) {
+  if (actor.role!=="root" && row.supplier_id!==actor.supplierId) throw new ApiError(403,"仅订单所属供应商可以处理此订单。");
+}
+
+async function managedOrder(db,id,actor) {
+  if (typeof id!=="string" || !/^GPT-[0-9A-F]{32}$/.test(id)) throw new ApiError(400,"订单编号无效。");
+  const row=await db.prepare("SELECT "+ORDER_FIELDS+",evidence_key,evidence_content_type FROM vouchers WHERE order_id=?").bind(id).first();
+  if (!row) throw new ApiError(404,"未找到此订单。");
+  assertOrderAccess(row,actor);
+  return row;
+}
+
+async function claimOrder(env,{id},actor) {
+  if (actor.role!=="supplier") throw new ApiError(400,"请使用供应商账号领取订单，管理员可指派订单。");
+  if (typeof id!=="string") throw new ApiError(400,"订单编号无效。");
+  const row=await env.DB.prepare(
+    "UPDATE vouchers SET supplier_id=?,status='processing',updated_at=? WHERE order_id=? AND supplier_id IS NULL AND status='pending' " +
+    "AND EXISTS (SELECT 1 FROM suppliers WHERE id=? AND disabled=0) RETURNING "+ORDER_FIELDS
+  ).bind(actor.supplierId,new Date().toISOString(),id,actor.supplierId).first();
+  if (!row) throw new ApiError(409,"此订单已被领取或状态已有变更。");
+  if(row.recharge_method==="session") return recordBaseline(env,{id},actor);
+  return {order:orderView(row,actor)};
+}
+
+async function assignOrder(env,{id,supplierId},actor) {
+  requireRoot(actor);
+  const row=await managedOrder(env.DB,id,actor);
+  if (supplierId!==null && typeof supplierId!=="string") throw new ApiError(400,"请选择供应商或取消指派。");
+  if (supplierId && !await env.DB.prepare("SELECT id FROM suppliers WHERE id=? AND disabled=0").bind(supplierId).first()) throw new ApiError(400,"供应商不存在或已禁用。");
+  const updated=await env.DB.prepare(
+    "UPDATE vouchers SET supplier_id=?,status=?,updated_at=? WHERE order_id=? AND status IN ('pending','processing','failed') " +
+    "AND (delivery_status!='verifying' OR verification_expires_at<=?) AND (baseline_token IS NULL OR baseline_expires_at<=?) AND supplier_id IS ? RETURNING "+ORDER_FIELDS
+  ).bind(supplierId,supplierId?"processing":"pending",new Date().toISOString(),id,new Date().toISOString(),new Date().toISOString(),row.supplier_id).first();
+  if (!updated) throw new ApiError(409,"订单正在核验或状态已变更，暂时无法指派。");
+  return {order:orderView(updated,actor)};
+}
+
+async function invokeVerifier(env,input) {
+  let timer;
+  try {
+    if(typeof env.verifySubscription!=="function") throw new Error("Verifier not configured");
+    return await Promise.race([
+      env.verifySubscription(input),
+      new Promise((_,reject)=>{timer=setTimeout(()=>reject(new Error("Verifier timeout")),15000);}),
+    ]);
+  } finally {clearTimeout(timer);}
+}
+
+async function recordBaseline(env,{id},actor) {
+  const row=await managedOrder(env.DB,id,actor);
+  if(row.recharge_method!=="session" || row.baseline_ready) return {order:orderView(row,actor)};
+  if(!["pending","processing"].includes(row.status)) throw new ApiError(409,"当前订单无法记录充值前状态。");
+  const credential=await getCredential(env,{id},actor,true);
+  const lock=crypto.randomUUID();
+  const started=await env.DB.prepare(
+    "UPDATE vouchers SET baseline_token=?,baseline_expires_at=?,baseline_message=NULL WHERE order_id=? AND supplier_id IS ? " +
+    "AND status IN ('pending','processing') AND verify_baseline IS NULL AND (baseline_token IS NULL OR baseline_expires_at<=?) RETURNING order_id"
+  ).bind(lock,new Date(Date.now()+30000).toISOString(),id,row.supplier_id,new Date().toISOString()).first();
+  if(!started) throw new ApiError(409,"正在记录充值前状态，请稍后刷新。");
+  let baseline=null;
+  try {
+    const result=await invokeVerifier(env,{accessToken:credential.accessToken,email:row.account_email,plan:row.plan,orderId:id,phase:"baseline"});
+    const snapshot=result?.snapshot;
+    if(snapshot && typeof snapshot.active==="boolean" && typeof snapshot.plan==="string") {
+      baseline=JSON.stringify({active:snapshot.active,plan:snapshot.plan,startTime:snapshot.startTime??null,expiresAt:snapshot.expiresAt??null});
+    }
+  } catch { baseline=null; }
+  const stillAuthorized=await actorActive(env,actor);
+  if(!stillAuthorized) baseline=null;
+  const updated=await env.DB.prepare(
+    "UPDATE vouchers SET verify_baseline=?,baseline_token=NULL,baseline_expires_at=NULL,baseline_message=?,updated_at=? " +
+    "WHERE order_id=? AND baseline_token=? AND supplier_id IS ? AND (?=0 OR "+ACTIVE_ACTOR_SQL+") RETURNING "+ORDER_FIELDS
+  ).bind(baseline,baseline?"已记录充值前订阅状态。":"未能记录充值前状态，请重试后再开始充值。",new Date().toISOString(),id,lock,row.supplier_id,baseline?1:0,...actorSqlArgs(actor)).first();
+  if(!updated) {
+    await env.DB.prepare("UPDATE vouchers SET baseline_token=NULL,baseline_expires_at=NULL WHERE order_id=? AND baseline_token=?").bind(id,lock).run();
+    throw new ApiError(409,"订单或登录状态已变更，请刷新列表。");
+  }
+  if(!stillAuthorized) throw new ApiError(401,"登录凭据已失效，请重新登录。");
+  return {order:orderView(updated,actor)};
+}
+
+async function evidence(env, request, actor) {
+  const id=new URL(request.url).searchParams.get("id");
+  const row=await managedOrder(env.DB,id,actor);
+  if (!env.BUCKET) throw new ApiError(503,"截图存储尚未配置。");
+  if (request.method==="GET") {
+    if (!row.evidence_key) throw new ApiError(404,"此订单尚未上传交付截图。");
+    const object=await env.BUCKET.get(row.evidence_key);
+    if (!object) throw new ApiError(404,"截图暂时无法读取。");
+    await managedOrder(env.DB,id,actor);
+    await requireActiveActor(env,actor);
+    return new Response(object.body,{headers:{"Content-Type":row.evidence_content_type,"Cache-Control":"no-store","X-Content-Type-Options":"nosniff","Content-Disposition":"inline"}});
+  }
+  if (!["pending","processing"].includes(row.status)) throw new ApiError(409,"仅待处理或处理中订单可以上传截图。");
+  const type=request.headers.get("content-type")?.split(";")[0];
+  if (!["image/png","image/jpeg","image/webp"].includes(type)) throw new ApiError(415,"请上传 PNG、JPEG 或 WebP 图片。");
+  const reader=request.body?.getReader();
+  if (!reader) throw new ApiError(400,"请选择交付截图。");
+  const chunks=[];let size=0;
+  while(true) {
+    const {done,value}=await reader.read();
+    if(done) break;
+    size+=value.length;
+    if(size>5*1024*1024) {await reader.cancel();throw new ApiError(413,"截图不得超过 5MB。");}
+    chunks.push(value);
+  }
+  const bytes=new Uint8Array(size);let offset=0;
+  for(const chunk of chunks) {bytes.set(chunk,offset);offset+=chunk.length;}
+  const matches = type==="image/png" ? size>=24 && [137,80,78,71,13,10,26,10].every((n,i)=>bytes[i]===n)
+    : type==="image/jpeg" ? size>=4 && bytes[0]===255 && bytes[1]===216 && bytes[2]===255
+    : size>=16 && new TextDecoder().decode(bytes.slice(0,4))==="RIFF" && new TextDecoder().decode(bytes.slice(8,12))==="WEBP";
+  if(!matches) throw new ApiError(400,"文件内容与图片类型不匹配。");
+  const key="evidence/"+id+"/"+crypto.randomUUID();
+  await env.BUCKET.put(key,bytes,{httpMetadata:{contentType:type}});
+  let updated;
+  try {
+    await requireActiveActor(env,actor);
+    updated=await env.DB.prepare(
+      "UPDATE vouchers SET evidence_key=?,evidence_content_type=?,updated_at=? WHERE order_id=? AND status IN ('pending','processing') " +
+      "AND supplier_id IS ? AND evidence_key IS ? AND (delivery_status!='verifying' OR verification_expires_at<=?) AND "+ACTIVE_ACTOR_SQL+" RETURNING "+ORDER_FIELDS
+    ).bind(key,type,new Date().toISOString(),id,row.supplier_id,row.evidence_key,new Date().toISOString(),...actorSqlArgs(actor)).first();
+    if(!updated) throw new ApiError(409,"订单状态已有变更，请刷新后重试。");
+  } catch(error) {
+    await env.BUCKET.delete(key).catch(()=>{});
+    throw error;
+  }
+  if(row.evidence_key) await env.BUCKET.delete(row.evidence_key).catch(()=>{});
+  return response({evidence:true,order:orderView(updated,actor)});
+}
+
+async function completeOrder(env, row, actor) {
+  if(row.status==="completed") return {order:orderView(row,actor)};
+  if(!["pending","processing"].includes(row.status)) throw new ApiError(409,"请先将订单恢复到待处理状态。");
+  if(row.recharge_method==="account") {
+    if(!row.evidence_key || !env.BUCKET || !await env.BUCKET.get(row.evidence_key)) throw new ApiError(400,"上号充值完成前必须上传交付截图。");
+    await requireActiveActor(env,actor);
+    const finished=await env.DB.prepare(
+      "UPDATE vouchers SET status='completed',delivery_status='completed',session_ciphertext=NULL,session_expires_at=NULL,updated_at=? " +
+      "WHERE order_id=? AND status IN ('pending','processing') AND supplier_id IS ? AND evidence_key=? AND "+ACTIVE_ACTOR_SQL+" RETURNING "+ORDER_FIELDS
+    ).bind(new Date().toISOString(),row.order_id,row.supplier_id,row.evidence_key,...actorSqlArgs(actor)).first();
+    if(!finished) throw new ApiError(409,"订单状态已有变更，请刷新列表。");
+    return {order:orderView(finished,actor)};
+  }
+  const credential=await getCredential(env,{id:row.order_id},actor);
+  const baselineRow=await env.DB.prepare("SELECT verify_baseline FROM vouchers WHERE order_id=?").bind(row.order_id).first();
+  if(!baselineRow?.verify_baseline) throw new ApiError(409,"缺少充值前订阅记录，无法确认充值已到账。");
+  const lock=crypto.randomUUID();
+  const started=await env.DB.prepare(
+    "UPDATE vouchers SET status='processing',delivery_status='verifying',verification_token=?,verification_expires_at=?,verification_message=NULL,updated_at=? " +
+    "WHERE order_id=? AND status IN ('pending','processing') AND supplier_id IS ? " +
+    "AND (delivery_status!='verifying' OR verification_expires_at<=?) RETURNING "+ORDER_FIELDS
+  ).bind(lock,new Date(Date.now()+30000).toISOString(),new Date().toISOString(),row.order_id,row.supplier_id,new Date().toISOString()).first();
+  if(!started) throw new ApiError(409,"订单正在核验或状态已有变更，请稍后刷新。");
+  let active=false;
+  try {
+    const result=await invokeVerifier(env,{accessToken:credential.accessToken,email:row.account_email,plan:row.plan,orderId:row.order_id,
+      phase:"completion",baseline:JSON.parse(baselineRow.verify_baseline)});
+    active=result?.active===true && (!result.plan || result.plan===row.plan);
+  } catch { active=false; }
+  const stillAuthorized=await actorActive(env,actor);
+  if(!stillAuthorized) active=false;
+  const changed=await env.DB.prepare(
+    "UPDATE vouchers SET status=?,delivery_status=?,verification_token=NULL,verification_expires_at=NULL,verification_message=?,updated_at=?, " +
+    "session_ciphertext=CASE WHEN ? THEN NULL ELSE session_ciphertext END,session_expires_at=CASE WHEN ? THEN NULL ELSE session_expires_at END " +
+    "WHERE order_id=? AND verification_token=? AND supplier_id IS ? AND (?=0 OR "+ACTIVE_ACTOR_SQL+") RETURNING "+ORDER_FIELDS
+  ).bind(active?"completed":"processing",active?"completed":"verification_failed",
+    active?"已核验订阅状态。":"暂未确认订阅已生效，请核对后重试。",new Date().toISOString(),active?1:0,active?1:0,row.order_id,lock,row.supplier_id,active?1:0,...actorSqlArgs(actor)).first();
+  if(!changed) {
+    await env.DB.prepare("UPDATE vouchers SET delivery_status='verification_failed',verification_token=NULL,verification_expires_at=NULL WHERE order_id=? AND verification_token=?").bind(row.order_id,lock).run();
+    throw new ApiError(409,"核验期间订单或登录状态已变更，请刷新列表。");
+  }
+  if(!stillAuthorized) throw new ApiError(401,"登录凭据已失效，请重新登录。");
+  return {order:orderView(changed,actor)};
+}
+
+async function updateOrder(env, { id, status }, actor) {
+  const db=env.DB;
   if (typeof id !== "string" || !/^GPT-[0-9A-F]{32}$/.test(id)) throw new ApiError(400, "订单编号无效。");
   if (!isStatus(status)) throw new ApiError(400, "请选择有效的订单状态。");
-  const current = await db.prepare("SELECT " + ORDER_FIELDS + " FROM vouchers WHERE order_id=?").bind(id).first();
-  if (!current) throw new ApiError(404, "未找到此订单。");
-  if (current.status === status) return { order: orderView(current, true) };
+  const current = await managedOrder(db,id,actor);
+  if(current.baseline_expires_at>new Date().toISOString()) throw new ApiError(409,"正在记录充值前状态，请稍后重试。");
+  if(status==="completed") return completeOrder(env,current,actor);
+  if(current.delivery_status==="verifying" && current.verification_expires_at>new Date().toISOString()) throw new ApiError(409,"订单正在核验，请稍后重试。");
+  if (current.status === status) return { order: orderView(current, actor) };
   if (!TRANSITIONS[current.status].includes(status)) throw new ApiError(409, "此订单当前状态无法执行此操作，请刷新列表。");
   const updated = await db.prepare(
-    "UPDATE vouchers SET status=?,updated_at=?, " +
-    "session_ciphertext=CASE WHEN ?='completed' THEN NULL ELSE session_ciphertext END, " +
-    "session_expires_at=CASE WHEN ?='completed' THEN NULL ELSE session_expires_at END " +
-    "WHERE order_id=? AND status=? RETURNING " + ORDER_FIELDS
-  ).bind(status, new Date().toISOString(), status, status, id, current.status).first();
+    "UPDATE vouchers SET status=?,updated_at=?,delivery_status='none',verification_token=NULL,verification_expires_at=NULL,verification_message=NULL " +
+    "WHERE order_id=? AND status=? AND supplier_id IS ? AND (delivery_status!='verifying' OR verification_expires_at<=?) RETURNING " + ORDER_FIELDS
+  ).bind(status,new Date().toISOString(),id,current.status,current.supplier_id,new Date().toISOString()).first();
   if (!updated) throw new ApiError(409, "订单状态已有变更，请刷新列表。");
-  return { order: orderView(updated, true) };
+  return { order: orderView(updated, actor) };
 }
 
 export async function handleApi(request, env) {
   try {
     const path = new URL(request.url).pathname;
     if (!ROUTES.has(path)) throw new ApiError(404, "接口不存在。");
-    if (request.method !== "POST") throw new ApiError(405, "请使用 POST 提交。");
-    if (path.startsWith("/api/admin/")) await requireAdmin(request, env);
+    if (request.method !== "POST" && !(path==="/api/admin/evidence" && request.method==="GET")) throw new ApiError(405, "请使用 POST 提交。");
     if (!env.DB) throw new ApiError(503, "数据库暂未连接，请稍后重试。");
+    const actor=path.startsWith("/api/admin/")?await requireAdmin(request,env):null;
+    if(path==="/api/admin/evidence") return await evidence(env,request,actor);
     const data = await readData(request);
     await env.DB.prepare(
       "UPDATE vouchers SET session_ciphertext=NULL,session_expires_at=NULL WHERE session_expires_at<=?"
     ).bind(new Date().toISOString()).run();
-    if (path === "/api/admin/vouchers") return response(await issueVouchers(env.DB, data), 201);
-    if (path === "/api/admin/orders") return response(await listOrders(env.DB, data));
-    if (path === "/api/admin/update") return response(await updateOrder(env.DB, data));
-    if (path === "/api/admin/credential") return response(await getCredential(env, data));
+    if(path==="/api/supplier/login") return response(await supplierLogin(env,data,request));
+    if(path==="/api/admin/me") return response({role:actor.role,supplierId:actor.supplierId,name:actor.name});
+    if(path==="/api/admin/logout") {
+      if(actor.tokenHash) await env.DB.prepare("DELETE FROM supplier_sessions WHERE token_hash=?").bind(actor.tokenHash).run();
+      return response({ok:true});
+    }
+    if(path==="/api/admin/suppliers") return response(await manageSuppliers(env,data,actor));
+    if(path==="/api/admin/claim") return response(await claimOrder(env,data,actor));
+    if(path==="/api/admin/assign") return response(await assignOrder(env,data,actor));
+    if(path==="/api/admin/baseline") return response(await recordBaseline(env,data,actor));
+    if (path === "/api/admin/vouchers") {requireRoot(actor);return response(await issueVouchers(env.DB, data), 201);}
+    if (path === "/api/admin/orders") return response(await listOrders(env.DB, data,actor));
+    if (path === "/api/admin/update") return response(await updateOrder(env, data,actor));
+    if (path === "/api/admin/credential") return response(await getCredential(env, data,actor));
     const hash = await hashCode(data.code);
     if (path === "/api/orders/create") return response(await createOrder(env, data, hash));
     if (path === "/api/orders/preview") return response(await previewOrder(env.DB, data, hash));

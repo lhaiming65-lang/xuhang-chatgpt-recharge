@@ -3,12 +3,12 @@ import { readFile, mkdir, writeFile, copyFile } from "node:fs/promises";
 import { readAssets, root } from "./assets.mjs";
 
 const file = path => new URL(path, root);
-const pieces = ["server/api.mjs", "server/dispatch.mjs"];
+const pieces = ["server/verification.mjs", "server/api.mjs", "server/dispatch.mjs"];
 const code = await Promise.all(pieces.map(path => readFile(file(path), "utf8")));
 const assets = await readAssets();
 assert(assets["/index.html"] && assets["/admin.html"], "Missing page");
 const bundle = code.join("\n") + "\nconst publicAssets = " + JSON.stringify(assets)
-  + ";\nexport default { fetch(request, env) { return dispatch(request, env, handleApi, publicAssets); } };\n";
+  + ";\nexport default { fetch(request, env) { return dispatch(request, { ...env, verifySubscription }, handleApi, publicAssets); } };\n";
 const worker = await import("data:text/javascript;base64," + Buffer.from(bundle).toString("base64"));
 assert.equal(typeof worker.default.fetch, "function");
 await mkdir(file("dist/server/"), { recursive: true });
@@ -19,13 +19,15 @@ await copyFile(file("server/001_initial.sql"), file("dist/.openai/drizzle/0000_r
 await copyFile(file("server/002_session.sql"), file("dist/.openai/drizzle/0001_session.sql"));
 await copyFile(file("server/003_account.sql"), file("dist/.openai/drizzle/0002_account.sql"));
 await copyFile(file("server/004_voucher_lock.sql"), file("dist/.openai/drizzle/0003_voucher_lock.sql"));
+await copyFile(file("server/005_supplier.sql"), file("dist/.openai/drizzle/0004_supplier.sql"));
 await writeFile(file("dist/.openai/drizzle/meta/_journal.json"), JSON.stringify({
   version:"7", dialect:"sqlite",
   entries:[
     {idx:0,version:"6",when:1796342400000,tag:"0000_recharge",breakpoints:true},
     {idx:1,version:"6",when:1796396400000,tag:"0001_session",breakpoints:true},
     {idx:2,version:"6",when:1796400000000,tag:"0002_account",breakpoints:true},
-    {idx:3,version:"6",when:1796403600000,tag:"0003_voucher_lock",breakpoints:true}
+    {idx:3,version:"6",when:1796403600000,tag:"0003_voucher_lock",breakpoints:true},
+    {idx:4,version:"6",when:1796407200000,tag:"0004_supplier",breakpoints:true}
   ]
 }));
 console.log("Built and validated the Worker and database migration.");
