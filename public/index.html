@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#101c38">
+  <title>续航 · ChatGPT 充值中心</title>
+  <meta name="description" content="使用兑换卡密提交 ChatGPT 会员充值订单，查询订单进度。">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/site.css">
+  <script src="/site.js" type="module"></script>
+</head>
+<body>
+  <svg class="sprite" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <defs>
+      <symbol id="mark" viewBox="0 0 36 36"><path fill="currentColor" d="m5 11 13-7 13 7-13 7-13-7Zm0 7 5.7-3.1 7.3 4 7.3-4L31 18l-13 7-13-7Zm0 7 5.7-3.1 7.3 4 7.3-4L31 25l-13 7-13-7Z"/></symbol>
+      <symbol id="card" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="M3 10h18M7 15h4"/></symbol>
+      <symbol id="lookup" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></symbol>
+      <symbol id="book" viewBox="0 0 24 24"><path d="M12 6v14M3 5c3-1.2 6-.8 9 1 3-1.8 6-2.2 9-1v13c-3-1.2-6-.8-9 1-3-1.8-6-2.2-9-1V5Z"/></symbol>
+      <symbol id="shield" viewBox="0 0 24 24"><path d="M12 3c2.5 2 5.5 3 8 3v6c0 4-3.2 7.3-8 9-4.8-1.7-8-5-8-9V6c2.5 0 5.5-1 8-3Z"/><path d="m8.7 11.8 2.2 2.2 4.4-4.5"/></symbol>
+      <symbol id="key" viewBox="0 0 24 24"><circle cx="8" cy="13" r="4"/><path d="m11 10 6-6h4v4h-3v3h-3l-3 3"/></symbol>
+      <symbol id="copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M16 8V5c0-1.1-.9-2-2-2H5c-1.1 0-2 .9-2 2v10c0 1.1.9 2 2 2h3"/></symbol>
+      <symbol id="bulb" viewBox="0 0 24 24"><path d="M8.5 16.5c0-2.5-2.7-3.1-2.7-6.6a6.2 6.2 0 0 1 12.4 0c0 3.5-2.7 4.1-2.7 6.6h-7ZM9 20h6"/></symbol>
+      <symbol id="close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+      <symbol id="check" viewBox="0 0 24 24"><path d="m4 12 5 5L20 6"/></symbol>
+      <symbol id="clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+      <symbol id="mail" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="m4 7 8 6 8-6"/></symbol>
+      <symbol id="wave" viewBox="0 0 24 24"><path d="M4 9a13 13 0 0 1 0 6M9 6a19 19 0 0 1 0 12M14 3a25 25 0 0 1 0 18"/></symbol>
+    </defs>
+  </svg>
+  <header class="topbar">
+    <div class="top-inner">
+      <a href="/" class="brand"><span class="brand-mark"><svg aria-hidden="true"><use href="#mark"/></svg></span>续航</a>
+      <nav aria-label="主导航">
+        <a class="nav-active" href="#recharge">充值中心</a>
+        <button type="button" data-open="query">订单查询</button>
+      </nav>
+      <button type="button" class="header-guide" data-open="guide"><svg class="icon"><use href="#book"/></svg>使用指南</button>
+    </div>
+  </header>
+  <main class="shell">
+    <section class="hero" aria-labelledby="hero-title">
+      <div class="hero-copy">
+        <div class="hero-tag"><span class="tag-light"></span>会员服务</div>
+        <h1 id="hero-title"><span lang="en">ChatGPT</span> 充值中心</h1>
+        <p>兑换你的会员卡密，随时查看充值进度。</p>
+      </div>
+      <div class="art" aria-hidden="true">
+        <div class="blue-halo"></div><div class="orbit orbit-a"></div><div class="orbit orbit-b"></div>
+        <div class="glass-card rear"></div>
+        <div class="glass-card front">
+          <div class="art-top"><svg class="art-logo"><use href="#mark"/></svg><svg class="icon contactless"><use href="#wave"/></svg></div>
+          <div class="card-label">ChatGPT</div>
+          <div class="art-bottom"><span>MEMBERSHIP</span><i></i></div>
+        </div>
+      </div>
+    </section>
+    <div class="workspace">
+      <section class="panel redemption" id="recharge" aria-labelledby="form-title">
+        <div class="section-head">
+          <div class="icon-tile blue"><svg class="icon"><use href="#card"/></svg></div>
+          <div><h2 id="form-title">卡密兑换</h2><p>使用卡密为你的 ChatGPT 账号充值</p></div>
+        </div>
+        <ol class="stepper" aria-label="兑换进度">
+          <li aria-current="step"><span>1</span>验证卡密</li>
+          <li><span>2</span>确认账号</li>
+          <li><span>3</span>订单状态</li>
+        </ol>
+        <div id="form-content">
+          <form id="verify-form">
+            <label for="voucher">兑换卡密</label>
+            <div class="field"><svg class="icon"><use href="#key"/></svg><input id="voucher" name="voucher" type="text" maxlength="128" placeholder="请输入你的兑换卡密" autocomplete="off" spellcheck="false" autocapitalize="off" required></div>
+            <p class="field-help">可在购买凭证或商家发送的消息中找到卡密。</p>
+            <p class="error" id="verify-error" aria-live="polite"></p>
+            <button class="primary" type="submit">验证卡密</button>
+          </form>
+        </div>
+        <div class="privacy"><svg class="icon"><use href="#shield"/></svg>请妥善保管卡密，仅在此页面提交兑换信息。</div>
+      </section>
+      <aside>
+        <section class="panel tools" aria-labelledby="tools-title">
+          <h2 id="tools-title">自助工具</h2>
+          <button class="tool-row" data-open="query"><span class="icon-tile lilac"><svg class="icon"><use href="#lookup"/></svg></span><span><strong>订单查询</strong><small>查看兑换记录与处理进度</small></span><span class="chev"></span></button>
+          <button class="tool-row" data-open="guide"><span class="icon-tile mint"><svg class="icon"><use href="#book"/></svg></span><span><strong>使用指南</strong><small>了解兑换步骤与常见问题</small></span><span class="chev"></span></button>
+        </section>
+        <section class="notice" aria-labelledby="notice-title">
+          <h2 id="notice-title"><svg class="icon"><use href="#bulb"/></svg>兑换须知</h2>
+          <ul><li>每张卡密对应一个套餐，仅可兑换一次。</li><li>提交前请核对 ChatGPT 账号邮箱。</li></ul>
+        </section>
+      </aside>
+    </div>
+  </main>
+  <footer><div><span class="foot-brand"><svg><use href="#mark"/></svg>续航</span><span>ChatGPT 充值中心</span></div><a href="/admin">商家管理</a></footer>
+
+  <dialog id="query-dialog" aria-labelledby="query-title">
+    <div class="modal-head"><div class="icon-tile lilac"><svg class="icon"><use href="#lookup"/></svg></div><button type="button" class="close" aria-label="关闭"><svg class="icon"><use href="#close"/></svg></button></div>
+    <h2 id="query-title">订单查询</h2><p class="subtext">输入下单时使用的卡密，查询最新订单状态。</p>
+    <form id="query-form"><label for="query-voucher">兑换卡密</label><div class="field"><svg class="icon"><use href="#key"/></svg><input id="query-voucher" type="text" placeholder="请输入订单对应的卡密" maxlength="128" autocomplete="off" spellcheck="false" required></div><p class="error" id="query-error" aria-live="polite"></p><button type="submit" class="primary">查询订单</button></form><div id="query-result" aria-live="polite"></div>
+  </dialog>
+  <dialog id="guide-dialog" aria-labelledby="guide-title">
+    <div class="modal-head"><div class="icon-tile mint"><svg class="icon"><use href="#book"/></svg></div><button type="button" class="close" aria-label="关闭"><svg class="icon"><use href="#close"/></svg></button></div>
+    <h2 id="guide-title">使用指南</h2><p class="subtext">从兑换卡密到查询订单</p>
+    <ol class="guide-list"><li><b>验证卡密</b><p>粘贴商家提供的完整卡密，查看对应的 ChatGPT 套餐。</p></li><li><b>确认账号</b><p>填写并核对接收充值的账号邮箱，确认套餐后提交订单。</p></li><li><b>查看处理进度</b><p>使用原卡密打开「订单查询」，查看订单状态和编号。</p></li></ol>
+    <details><summary>卡密验证失败怎么办？</summary><p>检查是否完整复制了卡密。如果仍然无法使用，请向提供卡密的商家核实。</p></details>
+    <details><summary>订单提交后发现邮箱填错了？</summary><p>请尽快联系商家，提供订单编号和正确邮箱，以便核对处理进度。</p></details>
+  </dialog>
+  <noscript><p class="no-script">请启用 JavaScript 后再进行卡密兑换或订单查询。</p></noscript>
+</body>
+</html>

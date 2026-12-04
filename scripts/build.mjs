@@ -1,0 +1,23 @@
+import assert from "node:assert/strict";
+import { readFile, mkdir, writeFile, copyFile } from "node:fs/promises";
+import { readAssets, root } from "./assets.mjs";
+
+const file = path => new URL(path, root);
+const pieces = ["server/api.mjs", "server/dispatch.mjs"];
+const code = await Promise.all(pieces.map(path => readFile(file(path), "utf8")));
+const assets = await readAssets();
+assert(assets["/index.html"] && assets["/admin.html"], "Missing page");
+const bundle = code.join("\n") + "\nconst publicAssets = " + JSON.stringify(assets)
+  + ";\nexport default { fetch(request, env) { return dispatch(request, env, handleApi, publicAssets); } };\n";
+const worker = await import("data:text/javascript;base64," + Buffer.from(bundle).toString("base64"));
+assert.equal(typeof worker.default.fetch, "function");
+await mkdir(file("dist/server/"), { recursive: true });
+await mkdir(file("dist/.openai/drizzle/meta/"), { recursive: true });
+await writeFile(file("dist/server/index.js"), bundle);
+await copyFile(file(".openai/hosting.json"), file("dist/.openai/hosting.json"));
+await copyFile(file("server/001_initial.sql"), file("dist/.openai/drizzle/0000_recharge.sql"));
+await writeFile(file("dist/.openai/drizzle/meta/_journal.json"), JSON.stringify({
+  version:"7", dialect:"sqlite",
+  entries:[{idx:0,version:"6",when:1796342400000,tag:"0000_recharge",breakpoints:true}]
+}));
+console.log("Built and validated the Worker and database migration.");

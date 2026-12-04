@@ -1,0 +1,36 @@
+import { DatabaseSync } from "node:sqlite";
+import { readFileSync } from "node:fs";
+
+export function openDatabase(filename) {
+  const connection = new DatabaseSync(filename);
+  connection.exec("PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;");
+  connection.exec("BEGIN IMMEDIATE");
+  try {
+    const version = connection.prepare("PRAGMA user_version").get().user_version;
+    if (version === 0) {
+      connection.exec(readFileSync(new URL("../server/001_initial.sql", import.meta.url), "utf8"));
+      connection.exec("PRAGMA user_version = 1");
+    } else if (version !== 1) {
+      throw new Error("数据库版本高于程序支持的版本");
+    }
+    connection.exec("COMMIT");
+  } catch (error) {
+    connection.exec("ROLLBACK");
+    connection.close();
+    throw error;
+  }
+  return {
+    close: () => connection.close(),
+    prepare(sql) {
+      const statement = connection.prepare(sql);
+      function bind(...args) {
+        return {
+          first: async () => statement.get(...args) ?? null,
+          all: async () => ({ results: statement.all(...args) }),
+          run: async () => ({ success: true, meta: statement.run(...args) })
+        };
+      }
+      return { bind, ...bind() };
+    }
+  };
+}

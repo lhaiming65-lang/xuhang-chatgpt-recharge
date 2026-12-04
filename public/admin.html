@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex,nofollow">
+  <meta name="referrer" content="no-referrer">
+  <title>运营后台 · 续航</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/admin.css">
+  <script src="/admin.js" defer></script>
+</head>
+<body>
+  <header class="mast">
+    <div class="wrap mast-inner">
+      <a class="brand" href="/" aria-label="续航充值中心"><span class="brand-tile" aria-hidden="true"><svg viewBox="0 0 36 36" width="29" height="29"><path fill="currentColor" d="m5 11 13-7 13 7-13 7-13-7Zm0 7 5.7-3.1 7.3 4 7.3-4L31 18l-13 7-13-7Zm0 7 5.7-3.1 7.3 4 7.3-4L31 25l-13 7-13-7Z"/></svg></span>续航</a>
+      <span class="divider"></span><span class="mast-title">运营后台</span>
+      <nav aria-label="后台导航"><a href="/">返回充值中心</a><button id="logout" class="quiet" type="button" hidden>退出</button></nav>
+    </div>
+  </header>
+  <main class="wrap">
+    <section id="login-panel" class="panel login-panel" aria-labelledby="login-title">
+      <h1 id="login-title">运营登录</h1>
+      <p class="intro">输入运营密钥，管理 ChatGPT 卡密与充值订单。</p>
+      <form id="login-form">
+        <label for="access-key">运营密钥</label>
+        <input id="access-key" type="password" autocomplete="off" spellcheck="false" required>
+        <button id="login" class="primary" type="submit">进入后台</button>
+        <p class="feedback" role="status" id="login-feedback"></p>
+      </form>
+    </section>
+    <div id="workspace" hidden>
+      <h1>ChatGPT 运营后台</h1>
+      <div class="columns">
+        <section class="panel issue" aria-labelledby="issue-title">
+          <h2 id="issue-title">生成卡密</h2>
+          <form id="issue-form">
+            <label for="plan">订阅套餐</label>
+            <select id="plan"><option>ChatGPT Plus</option><option>ChatGPT Pro</option></select>
+            <label for="count">生成数量</label>
+            <input id="count" type="number" inputmode="numeric" value="1" min="1" max="100" step="1" aria-describedby="count-hint" required>
+            <p class="hint" id="count-hint">每次可生成 1 至 100 张。</p>
+            <button id="issue" class="primary" type="submit">生成卡密</button>
+          </form>
+          <p class="feedback" role="status" id="issue-feedback"></p>
+          <div class="result" id="codes-panel" hidden>
+            <label for="codes">本次生成的卡密</label>
+            <textarea id="codes" readonly spellcheck="false" rows="5"></textarea>
+            <p class="hint">请先复制保存。离开页面后将无法再次查看完整卡密。</p>
+            <button type="button" id="copy" class="secondary">复制全部卡密</button>
+          </div>
+        </section>
+        <section class="panel queue" aria-labelledby="orders-title">
+          <div class="section-head"><h2 id="orders-title">充值订单</h2><button type="button" id="reload" class="secondary">刷新订单</button></div>
+          <div class="filters"><label for="filter">订单状态</label><select id="filter">
+            <option value="">全部状态</option><option value="pending">待处理</option><option value="processing">处理中</option>
+            <option value="completed">已完成</option><option value="failed">失败</option>
+          </select></div>
+          <p class="feedback" id="orders-feedback" role="status"></p>
+          <div class="table-scroll" tabindex="0" aria-label="充值订单列表">
+            <table><thead><tr><th>订单与账号</th><th>套餐与时间</th><th>状态</th><th>操作</th></tr></thead><tbody id="orders"></tbody></table>
+          </div>
+          <p class="empty" id="empty" hidden>当前筛选条件下没有订单。</p>
+          <div class="pager"><button type="button" id="previous" class="secondary">上一页</button><span id="page-count"></span><button type="button" id="next" class="secondary">下一页</button></div>
+        </section>
+      </div>
+    </div>
+  </main>
+  <dialog id="confirm-dialog" aria-labelledby="confirm-title" aria-describedby="confirm-note">
+    <h2 id="confirm-title">确认更新订单</h2>
+    <dl><dt>订单编号</dt><dd id="confirm-id"></dd><dt>目标账号</dt><dd id="confirm-email"></dd><dt>套餐</dt><dd id="confirm-plan"></dd><dt>新状态</dt><dd id="confirm-status"></dd></dl>
+    <p id="confirm-note"></p>
+    <div class="dialog-actions"><button class="secondary" type="button" id="cancel">取消</button><button class="primary" type="button" id="commit">确认更新</button></div>
+    <p class="feedback" id="update-feedback" role="status"></p>
+  </dialog>
+</body>
+</html>
