@@ -28,6 +28,8 @@
   let orderFingerprint = "";
   let evidenceOrder;
   let evidenceUrl;
+  let pendingEvidenceFile;
+  let pendingEvidenceUrl;
   let evidenceRequest = 0;
   let evidenceBusy = false;
   let resetSupplier;
@@ -353,9 +355,44 @@
     tick(); totpTimer = setInterval(tick, 1000);
   }
 
+  function setEvidenceBusy(busy) {
+    evidenceBusy = busy;
+    for (const id of ["evidence-upload", "evidence-close", "evidence-complete", "evidence-file", "evidence-clear"]) field(id).disabled = busy;
+    field("evidence-paste-zone").setAttribute("aria-disabled", String(busy));
+  }
+
+  function clearPendingEvidence(resetInput = true) {
+    pendingEvidenceFile = null;
+    if (pendingEvidenceUrl) URL.revokeObjectURL(pendingEvidenceUrl);
+    pendingEvidenceUrl = null;
+    field("evidence-selected-image").removeAttribute("src");
+    field("evidence-selected").hidden = true;
+    field("evidence-selected-name").textContent = "";
+    if (resetInput) field("evidence-file").value = "";
+  }
+
+  function selectEvidenceFile(file, pasted = false) {
+    if (!evidenceOrder || !field("evidence-dialog").open || field("evidence-form").hidden || evidenceBusy) return;
+    if (!file || !["image/png", "image/jpeg", "image/webp"].includes(file.type) || file.size === 0 || file.size > 5*1024*1024) {
+      field("evidence-file").value = "";
+      feedback("evidence-feedback", "请选择或粘贴 5 MB 以内的 PNG、JPEG 或 WebP 图片。" + (pendingEvidenceFile ? "已保留上一张待保存截图。" : ""), true);
+      return;
+    }
+    evidenceRequest++;
+    clearPendingEvidence(pasted);
+    pendingEvidenceFile = file;
+    pendingEvidenceUrl = URL.createObjectURL(file);
+    field("evidence-selected-image").src = pendingEvidenceUrl;
+    field("evidence-selected-name").textContent = (pasted ? "已粘贴截图" : file.name || "已选择截图") + " · " + Math.max(1, Math.round(file.size / 1024)) + " KB · 待保存";
+    field("evidence-selected").hidden = false;
+    feedback("evidence-feedback", "图片已准备好，请点击「保存充值截图」。");
+  }
+
   function closeEvidence() {
     evidenceRequest++;
     evidenceOrder = null;
+    clearPendingEvidence();
+    setEvidenceBusy(false);
     if (evidenceUrl) URL.revokeObjectURL(evidenceUrl);
     evidenceUrl = null;
     field("evidence-image").removeAttribute("src");
@@ -396,6 +433,7 @@
     field("evidence-complete").textContent = order.rechargeMethod === "session" ? "提交并核验会员" : "确认充值完成";
     feedback("evidence-feedback", order.rechargeMethod === "session" && editable ? "Session 订单将核验会员状态，截图可选。" : "");
     field("evidence-dialog").showModal();
+    if (editable) field("evidence-paste-zone").focus();
     if (order.hasEvidence) {
       try { await showEvidenceImage(order, request); }
       catch (error) { if (request === evidenceRequest) feedback("evidence-feedback", errorText(error), true); }
@@ -556,36 +594,65 @@
     catch { if (request === credentialRequest) feedback("credential-feedback", "复制失败，请手动输入当前验证码。", true); }
   });
   field("evidence-close").addEventListener("click", closeEvidence);
-  field("evidence-dialog").addEventListener("close", closeEvidence);
+  field("evidence-dialog").addEventListener("close", () => { if (!field("evidence-dialog").open) closeEvidence(); });
   field("evidence-dialog").addEventListener("cancel", event => { if (evidenceBusy) event.preventDefault(); });
+  field("evidence-file").addEventListener("change", () => {
+    const file = field("evidence-file").files[0];
+    if (file) selectEvidenceFile(file);
+  });
+  field("evidence-paste-zone").addEventListener("click", () => field("evidence-paste-zone").focus());
+  field("evidence-dialog").addEventListener("paste", event => {
+    if (!field("evidence-dialog").open || field("evidence-form").hidden || !evidenceOrder) return;
+    const item = [...(event.clipboardData?.items || [])].find(item => item.kind === "file" && item.type.startsWith("image/"));
+    const file = item?.getAsFile() || [...(event.clipboardData?.files || [])].find(file => file.type.startsWith("image/"));
+    if (!file) return;
+    event.preventDefault();
+    if (!evidenceBusy) selectEvidenceFile(file, true);
+  });
+  field("evidence-clear").addEventListener("click", async () => {
+    if (evidenceBusy) return;
+    clearPendingEvidence();
+    feedback("evidence-feedback", "待保存截图已移除，可重新选择或粘贴图片。");
+    if (evidenceOrder?.hasEvidence && !evidenceUrl) {
+      const request = evidenceRequest;
+      try { await showEvidenceImage(evidenceOrder, request); }
+      catch (error) { if (request === evidenceRequest) feedback("evidence-feedback", errorText(error), true); }
+    }
+  });
   field("evidence-form").addEventListener("submit", async event => {
     event.preventDefault();
     if (evidenceBusy || !evidenceOrder) return;
-    const file = field("evidence-file").files[0];
+    const file = pendingEvidenceFile;
     if (!file || !["image/png","image/jpeg","image/webp"].includes(file.type) || file.size > 5*1024*1024) {
-      feedback("evidence-feedback", "请选择 5 MB 以内的 PNG、JPEG 或 WebP 图片。", true); return;
+      feedback("evidence-feedback", "请先选择或粘贴 5 MB 以内的 PNG、JPEG 或 WebP 图片。", true); return;
     }
-    const request = evidenceRequest;
-    evidenceBusy = true;
-    for (const id of ["evidence-upload","evidence-close","evidence-complete"]) field(id).disabled = true;
+    const request = evidenceRequest, session = generation, order = evidenceOrder;
+    setEvidenceBusy(true);
     feedback("evidence-feedback", "正在保存截图…");
     try {
-      await evidenceFetch(evidenceOrder, {method:"POST",headers:{"Content-Type":file.type},body:file});
-      if (request !== evidenceRequest) return;
+      await evidenceFetch(order, {method:"POST",headers:{"Content-Type":file.type},body:file});
+      if (request !== evidenceRequest || session !== generation) return;
       evidenceOrder.hasEvidence = true;
-      await showEvidenceImage(evidenceOrder, request);
-      if (request === evidenceRequest) feedback("evidence-feedback", "截图已保存，可以提交充值结果。");
-    } catch (error) { if (request === evidenceRequest) feedback("evidence-feedback",errorText(error),true); }
-    finally { evidenceBusy = false; for (const id of ["evidence-upload","evidence-close","evidence-complete"]) field(id).disabled = false; }
+      if (evidenceUrl) URL.revokeObjectURL(evidenceUrl);
+      evidenceUrl = pendingEvidenceUrl;
+      pendingEvidenceUrl = null;
+      field("evidence-image").src = evidenceUrl;
+      field("evidence-existing").hidden = false;
+      clearPendingEvidence();
+      feedback("evidence-feedback", "截图已保存，可以提交充值结果。");
+    } catch (error) { if (request === evidenceRequest && session === generation) feedback("evidence-feedback",errorText(error),true); }
+    finally { if (request === evidenceRequest && session === generation) setEvidenceBusy(false); }
   });
   field("evidence-complete").addEventListener("click", async () => {
     if (evidenceBusy || !evidenceOrder) return;
+    if (pendingEvidenceFile) {
+      feedback("evidence-feedback", "请先保存刚选择或粘贴的截图，再确认充值完成。", true); return;
+    }
     if (evidenceOrder.rechargeMethod === "account" && !evidenceOrder.hasEvidence) {
       feedback("evidence-feedback", "请先上传并保存本次充值截图。",true); return;
     }
     const request = evidenceRequest, session = generation;
-    evidenceBusy = true;
-    for (const id of ["evidence-upload","evidence-close","evidence-complete"]) field(id).disabled = true;
+    setEvidenceBusy(true);
     feedback("evidence-feedback", "正在提交充值结果…");
     try {
       const result = await post("update", {id:evidenceOrder.id,status:"completed"});
@@ -594,7 +661,7 @@
       const message = result.order?.deliveryStatus === "verification_failed" ? "会员核验未通过，请检查订单后重新核验。" : result.order?.status === "completed" ? "订单已完成。" : "已提交，正在核验会员状态。";
       await loadOrders([null], message);
     } catch (error) { if (request === evidenceRequest && session === generation) feedback("evidence-feedback",errorText(error),true); }
-    finally { evidenceBusy = false; for (const id of ["evidence-upload","evidence-close","evidence-complete"]) field(id).disabled = false; }
+    finally { if (request === evidenceRequest && session === generation) setEvidenceBusy(false); }
   });
   field("suppliers-reload")?.addEventListener("click", loadSuppliers);
   field("supplier-create-form")?.addEventListener("submit", async event => {

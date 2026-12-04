@@ -31,14 +31,17 @@ function createPage(role = "supplier") {
     reset() { this.value = ""; }
     showModal() { this.open = true; }
     close() { if (this.open) { this.open = false; this.fire("close"); } }
-    fire(name) {
+    fire(name, details = {}) {
       if (name === "click") this.focus();
-      return Promise.all((this.listeners[name] || []).map(listener => listener({ preventDefault() {} })));
+      const event = { ...details, defaultPrevented: false, preventDefault() { this.defaultPrevented = true; } };
+      return Promise.all((this.listeners[name] || []).map(listener => listener(event))).then(() => event);
     }
   }
   const filename = role === "supplier" ? "supplier.html" : "admin.html";
   const html = readFileSync(new URL("../public/" + filename, import.meta.url), "utf8");
-  const fields = Object.fromEntries([...html.matchAll(/id="([^"]+)"/g)].map(match => [match[1], new Element()]));
+  const fields = Object.fromEntries([...html.matchAll(/<[^>]+\bid="([^"]+)"[^>]*>/g)].map(match => [match[1], Object.assign(new Element(), {
+    hidden: /\shidden(?:\s|>)/.test(match[0]), required: /\srequired(?:\s|>)/.test(match[0]),
+  })]));
   document = {
     body: { dataset: { role: role === "supplier" ? "supplier" : "admin" } },
     getElementById: id => fields[id], querySelectorAll: () => [],
@@ -54,6 +57,12 @@ function createPage(role = "supplier") {
   let responseRole = role;
   let loginError = "";
   const requests = [];
+  const delayedEvidence = new Set();
+  const evidenceResolvers = { GET: [], POST: [] };
+  const createdUrls = new Map();
+  const revokedUrls = [];
+  let urlId = 0;
+  const savedImage = new Blob(["synthetic-saved-image"], { type: "image/png" });
   const order = {
     id: "GPT-SYNTHETIC", email: "synthetic@example.com", plan: "ChatGPT Plus",
     status: "pending", rechargeMethod: "account", hasCredential: false, canManage: false,
@@ -65,15 +74,22 @@ function createPage(role = "supplier") {
   };
   const context = {
     document, window, Date, Intl, Error, TypeError, AbortSignal, crypto: webcrypto,
-    URL, Uint8Array, ArrayBuffer, DataView, BigInt,
+    URL: {
+      createObjectURL(blob) { const url = "blob:synthetic-" + ++urlId; createdUrls.set(url, blob); return url; },
+      revokeObjectURL(url) { revokedUrls.push(url); },
+    }, Uint8Array, ArrayBuffer, DataView, BigInt,
     setTimeout(fn, duration) { timers.set(++timerId, { fn, duration }); return timerId; },
     clearTimeout(id) { timers.delete(id); }, setInterval: () => 1, clearInterval() {},
     navigator: { clipboard: { writeText: async () => {} } },
     async fetch(url, options) {
       const data = typeof options.body === "string" ? JSON.parse(options.body) : null;
-      requests.push({ url, data, authorization: options.headers?.Authorization });
+      requests.push({ url, data, authorization: options.headers?.Authorization, body: options.body, method: options.method || "GET", contentType: options.headers?.["Content-Type"] });
       let result;
-      if (url.endsWith("/login")) {
+      if (url.includes("/evidence?id=")) {
+        const method = options.method || "GET";
+        if (delayedEvidence.has(method)) await new Promise(resolve => { evidenceResolvers[method].push(resolve); });
+        return { ok: true, status: 200, json: async () => ({ ok: true }), blob: async () => savedImage };
+      } else if (url.endsWith("/login")) {
         if (loginError) return { ok: false, status: 401, json: async () => ({ error: loginError }) };
         result = { token: "synthetic-" + role + "-token", supplier: { name: "测试供应商" }, name: "超级管理员", role };
       } else if (url.endsWith("/me")) {
@@ -91,7 +107,8 @@ function createPage(role = "supplier") {
       } else if (url.endsWith("/credential")) {
         result = delayCredential ? await new Promise(resolve => { credentialResolver = resolve; }) : credential;
       } else if (url.endsWith("/update")) {
-        order.deliveryStatus = "verifying";
+        order.deliveryStatus = order.rechargeMethod === "account" ? "completed" : "verifying";
+        if (order.rechargeMethod === "account") order.status = "completed";
         result = { order };
       } else {
         result = { orders: [order], nextCursor: null, counts: {}, role: responseRole };
@@ -105,13 +122,15 @@ function createPage(role = "supplier") {
     for (const child of element.children) { const match = find(child, text); if (match) return match; }
   }
   return {
-    fields, order, requests, document, window, timers,
+    fields, order, requests, document, window, timers, createdUrls, revokedUrls,
     button: text => find(fields.orders, text),
     setRole: value => { responseRole = value; },
     setLoginError: value => { loginError = value; },
     delayCredential: () => { delayCredential = true; },
     finishCredential: () => { delayCredential = false; credentialResolver(credential); },
     finishIssuance: result => issuedResolver(result),
+    delayEvidence: method => { delayedEvidence.add(method); },
+    finishEvidence: method => { assert(evidenceResolvers[method].length, "必须先发起待完成的截图请求"); evidenceResolvers[method].shift()(); },
     async login(username = "synthetic-" + role, password = "synthetic-login-secret") {
       fields.username.value = username;
       fields["access-key"].value = password;
@@ -208,6 +227,136 @@ test("超级管理员通过账号密码获取会话，后续请求与退出只�
     assert.equal(request.authorization, "Bearer synthetic-root-token");
     assert(!request.authorization.includes(password));
   }
+});
+
+function screenshot(type = "image/png", size = 32) {
+  return Object.assign(new Blob([new Uint8Array(size)], { type }), { name: "synthetic-screenshot" });
+}
+
+function pasteImage(page, file) {
+  return page.fields["evidence-dialog"].fire("paste", {
+    clipboardData: { items: [{ kind: "file", type: file.type, getAsFile: () => file }] },
+  });
+}
+
+async function processingAccount(role = "supplier", hasEvidence = false) {
+  const page = createPage(role);
+  Object.assign(page.order, { status: "processing", canManage: true, hasCredential: true, supplierId: "synthetic-supplier", hasEvidence });
+  await page.login();
+  return page;
+}
+
+for (const role of ["supplier", "root"]) test(`${role} 粘贴截图只预览，显式保存后上号订单才能完成`, async () => {
+  const page = await processingAccount(role);
+  assert.equal(page.fields["evidence-file"].required, false, "粘贴无需为文件输入框赋值");
+  await page.button("提交充值结果").fire("click");
+  const first = screenshot();
+  const event = await pasteImage(page, first);
+  assert.equal(event.defaultPrevented, true);
+  const preview = page.fields["evidence-selected-image"].src;
+  assert.equal(page.createdUrls.get(preview), first);
+  assert.equal(page.order.hasEvidence, false);
+  assert.equal(page.requests.filter(request => request.url.includes("/evidence?")).length, 0, "粘贴不得自动上传");
+  await page.fields["evidence-complete"].fire("click");
+  assert.equal(page.requests.filter(request => request.url.endsWith("/update")).length, 0);
+
+  page.delayEvidence("POST");
+  const saving = page.fields["evidence-form"].fire("submit");
+  assert.equal(page.fields["evidence-file"].disabled, true);
+  assert.equal(page.order.hasEvidence, false, "服务器确认保存前不可标记已有凭证");
+  await pasteImage(page, screenshot("image/jpeg"));
+  assert.equal(page.fields["evidence-selected-image"].src, preview, "上传期间粘贴不能替换文件");
+  page.finishEvidence("POST");
+  await saving;
+  const upload = page.requests.find(request => request.url.includes("/evidence?") && request.method === "POST");
+  assert.equal(upload.body, first);
+  assert.equal(upload.contentType, "image/png");
+  assert.equal(upload.authorization, "Bearer synthetic-" + role + "-token");
+  assert.equal(page.order.hasEvidence, true);
+  assert.equal(page.fields["evidence-image"].src, preview);
+  assert.equal(page.fields["evidence-selected"].hidden, true);
+  assert(!page.revokedUrls.includes(preview), "保存时移交预览URL，不能提前释放");
+
+  await pasteImage(page, screenshot("image/webp"));
+  await page.fields["evidence-complete"].fire("click");
+  assert.equal(page.requests.filter(request => request.url.endsWith("/update")).length, 0, "已有旧图也必须先处理新待保存图片");
+  await page.fields["evidence-clear"].fire("click");
+  await page.fields["evidence-complete"].fire("click");
+  assert.equal(page.requests.filter(request => request.url.endsWith("/update")).length, 1);
+  assert.equal(page.order.status, "completed");
+  assert.equal(page.fields["evidence-dialog"].open, false);
+  assert(page.revokedUrls.includes(preview));
+});
+
+test("截图验证保留有效待保存文件，支持选择与粘贴，并在关闭时释放预览", async () => {
+  const page = await processingAccount();
+  await page.button("提交充值结果").fire("click");
+  const textPaste = await page.fields["evidence-dialog"].fire("paste", { clipboardData: { items: [{ kind: "string", type: "text/plain" }] } });
+  assert.equal(textPaste.defaultPrevented, false, "普通文字粘贴不应被拦截");
+  assert.equal(page.createdUrls.size, 0);
+  await pasteImage(page, screenshot());
+  const firstPreview = page.fields["evidence-selected-image"].src;
+  for (const file of [screenshot("image/gif"), screenshot("image/png", 5 * 1024 * 1024 + 1), screenshot("image/webp", 0)]) {
+    await pasteImage(page, file);
+    assert.equal(page.fields["evidence-selected-image"].src, firstPreview);
+    assert.match(page.fields["evidence-feedback"].textContent, /已保留上一张/);
+  }
+  const selected = screenshot("image/jpeg");
+  page.fields["evidence-file"].files = [selected];
+  page.fields["evidence-file"].value = "C:\\fakepath\\synthetic.jpg";
+  await page.fields["evidence-file"].fire("change");
+  assert(page.revokedUrls.includes(firstPreview));
+  assert.equal(page.fields["evidence-file"].value, "C:\\fakepath\\synthetic.jpg");
+  const fallback = screenshot("image/webp");
+  await page.fields["evidence-dialog"].fire("paste", { clipboardData: { files: [fallback] } });
+  assert.equal(page.createdUrls.get(page.fields["evidence-selected-image"].src), fallback);
+  assert.equal(page.fields["evidence-file"].value, "");
+  await page.fields["evidence-close"].fire("click");
+  assert.equal(page.fields["evidence-selected-image"].src, undefined);
+  assert.equal(page.fields["evidence-selected"].hidden, true);
+  for (const url of page.createdUrls.keys()) assert(page.revokedUrls.includes(url));
+  assert.equal(page.requests.filter(request => request.url.includes("/evidence?")).length, 0);
+});
+
+test("打开时的旧截图响应晚到，不覆盖新粘贴并已保存的图片", async () => {
+  const page = await processingAccount("supplier", true);
+  page.delayEvidence("GET");
+  const opening = page.button("提交充值结果").fire("click");
+  await pasteImage(page, screenshot());
+  const preview = page.fields["evidence-selected-image"].src;
+  await page.fields["evidence-form"].fire("submit");
+  page.finishEvidence("GET");
+  await opening;
+  assert.equal(page.fields["evidence-image"].src, preview);
+  assert.equal(page.createdUrls.size, 1, "过期响应不可创建新预览URL");
+  await pasteImage(page, screenshot("image/jpeg"));
+  await page.fields["evidence-close"].fire("click");
+  assert.equal(page.fields["evidence-image"].src, undefined);
+  for (const url of page.createdUrls.keys()) assert(page.revokedUrls.includes(url));
+});
+
+test("旧会话上传晚到，不清理新弹窗的待保存图片或解除新上传的锁定", async () => {
+  const page = await processingAccount();
+  page.delayEvidence("POST");
+  await page.button("提交充值结果").fire("click");
+  await pasteImage(page, screenshot());
+  const oldUpload = page.fields["evidence-form"].fire("submit");
+  await page.window.fire("pagehide");
+  await page.login();
+  await page.button("提交充值结果").fire("click");
+  await pasteImage(page, screenshot("image/jpeg"));
+  const freshPreview = page.fields["evidence-selected-image"].src;
+  const newUpload = page.fields["evidence-form"].fire("submit");
+  page.finishEvidence("POST");
+  await oldUpload;
+  assert.equal(page.fields["evidence-file"].disabled, true);
+  assert.equal(page.fields["evidence-selected-image"].src, freshPreview);
+  assert.equal(page.order.hasEvidence, false);
+  page.finishEvidence("POST");
+  await newUpload;
+  assert.equal(page.fields["evidence-file"].disabled, false);
+  assert.equal(page.fields["evidence-image"].src, freshPreview);
+  assert.equal(page.order.hasEvidence, true);
 });
 
 test("动态验证码符合 RFC 6238 的 SHA-1 六位结果", async () => {
