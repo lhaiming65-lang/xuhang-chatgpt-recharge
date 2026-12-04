@@ -2,6 +2,7 @@
   "use strict";
   const field = (id) => document.getElementById(id);
   const names = { pending: "待处理", processing: "处理中", completed: "已完成", failed: "失败" };
+  const methodNames = { session: "Session 充值", account: "上号充值" };
   const actions = { pending: "重新排队", processing: "开始处理", completed: "标记完成", failed: "标记失败" };
   const destinations = {
     pending: ["processing", "completed", "failed"],
@@ -41,6 +42,7 @@
     field("codes-panel").hidden = true;
     field("orders").replaceChildren();
     field("filter").value = "";
+    field("method-filter").value = "";
     cursors = [null];
     nextCursor = null;
     for (const id of ["login", "issue", "commit", "cancel"]) field(id).disabled = false;
@@ -108,9 +110,17 @@
     credentialRequest++;
     clearTimeout(credentialTimer);
     credentialTimer = undefined;
-    field("credential-value").value = "";
-    field("credential-copy").disabled = true;
-    for (const id of ["credential-id", "credential-email", "credential-expiry"]) field(id).textContent = "";
+    for (const id of ["credential-value", "credential-account-email", "credential-password", "credential-two-factor"]) field(id).value = "";
+    for (const id of ["credential-copy", "credential-email-copy", "credential-password-copy", "credential-two-factor-copy", "credential-password-reveal", "credential-two-factor-reveal"]) field(id).disabled = true;
+    for (const [id, label] of [["credential-password", "密码"], ["credential-two-factor", "密钥"]]) {
+      field(id).type = "password";
+      field(id + "-reveal").textContent = "显示" + label;
+      field(id + "-reveal").setAttribute("aria-pressed", "false");
+    }
+    field("credential-session-fields").hidden = true;
+    field("credential-account-fields").hidden = true;
+    field("credential-copy").hidden = true;
+    for (const id of ["credential-id", "credential-method", "credential-email", "credential-expiry"]) field(id).textContent = "";
     feedback("credential-feedback");
   }
 
@@ -120,6 +130,7 @@
     const session = generation;
     const dialog = field("credential-dialog");
     field("credential-id").textContent = order.id;
+    field("credential-method").textContent = methodNames[order.rechargeMethod || "session"] || "未知";
     field("credential-email").textContent = order.email;
     field("credential-expiry").textContent = "正在读取";
     feedback("credential-feedback", "正在读取本次订单的登录凭据…");
@@ -130,12 +141,25 @@
       if (request !== credentialRequest || session !== generation || !dialog.open) return;
       const expiresAt = new Date(data.expiresAt);
       const remaining = expiresAt.getTime() - Date.now();
-      if (typeof data.accessToken !== "string" || !data.accessToken || !Number.isFinite(remaining) || remaining <= 0) {
+      const method = data.rechargeMethod || "session";
+      const values = method === "account" ? [data.email, data.password, data.twoFactorSecret] : [data.accessToken];
+      if (!Object.hasOwn(methodNames, method) || method !== (order.rechargeMethod || "session") ||
+          values.some(value => typeof value !== "string" || !value) || !Number.isFinite(remaining) || remaining <= 0) {
         throw new Error("凭据已不可用，请刷新订单状态。");
       }
-      field("credential-value").value = data.accessToken;
+      if (method === "account") {
+        field("credential-account-email").value = data.email;
+        field("credential-password").value = data.password;
+        field("credential-two-factor").value = data.twoFactorSecret;
+        field("credential-account-fields").hidden = false;
+        for (const id of ["credential-email-copy", "credential-password-copy", "credential-two-factor-copy", "credential-password-reveal", "credential-two-factor-reveal"]) field(id).disabled = false;
+      } else {
+        field("credential-value").value = data.accessToken;
+        field("credential-session-fields").hidden = false;
+        field("credential-copy").hidden = false;
+        field("credential-copy").disabled = false;
+      }
       field("credential-expiry").textContent = dateFormat.format(expiresAt);
-      field("credential-copy").disabled = false;
       feedback("credential-feedback");
       credentialTimer = setTimeout(() => {
         clearCredential();
@@ -154,7 +178,9 @@
     for (const order of data.orders) {
       const row = document.createElement("tr");
       detail(cell(row, order.id, "order-id"), order.email);
-      detail(cell(row, order.plan), dateFormat.format(new Date(order.createdAt)));
+      const planCell = cell(row, order.plan);
+      detail(planCell, methodNames[order.rechargeMethod || "session"] || "未知充值方式");
+      detail(planCell, dateFormat.format(new Date(order.createdAt)));
       cell(row, names[order.status] || "未知", "pill " + order.status);
       const actionCell = document.createElement("td");
       const list = document.createElement("div");
@@ -197,6 +223,8 @@
     const payload = { limit: 20 };
     const filter = field("filter").value;
     if (filter) payload.status = filter;
+    const method = field("method-filter").value;
+    if (method) payload.rechargeMethod = method;
     if (proposed.at(-1)) payload.cursor = proposed.at(-1);
     pager(true);
     field("orders").replaceChildren();
@@ -247,6 +275,7 @@
 
   field("logout").addEventListener("click", () => clearSession());
   field("filter").addEventListener("change", () => loadOrders([null]));
+  field("method-filter").addEventListener("change", () => loadOrders([null]));
   field("reload").addEventListener("click", () => loadOrders());
   field("next").addEventListener("click", () => nextCursor && loadOrders([...cursors, nextCursor]));
   field("previous").addEventListener("click", () => cursors.length > 1 && loadOrders(cursors.slice(0, -1)));
@@ -290,18 +319,34 @@
   });
   field("credential-dialog").addEventListener("close", clearCredential);
   field("credential-dialog").addEventListener("cancel", clearCredential);
-  field("credential-copy").addEventListener("click", async () => {
-    if (field("credential-copy").disabled || !field("credential-value").value) return;
+  async function copyCredential(id, buttonId) {
+    if (field(buttonId).disabled || !field(id).value) return;
     const request = credentialRequest;
     try {
-      await navigator.clipboard.writeText(field("credential-value").value);
+      await navigator.clipboard.writeText(field(id).value);
       if (request === credentialRequest) feedback("credential-feedback", "凭据已复制，请仅用于处理此订单。");
     } catch {
       if (request !== credentialRequest) return;
-      field("credential-value").select();
-      feedback("credential-feedback", "已选中凭据，请使用系统复制功能。");
+      field(id).select();
+      feedback("credential-feedback", field(id).type === "password"
+        ? "复制未完成，请先显示凭据后手动复制。"
+        : "已选中凭据，请使用系统复制功能。");
     }
-  });
+  }
+  for (const [buttonId, id] of [
+    ["credential-copy", "credential-value"], ["credential-email-copy", "credential-account-email"],
+    ["credential-password-copy", "credential-password"], ["credential-two-factor-copy", "credential-two-factor"]
+  ]) field(buttonId).addEventListener("click", () => copyCredential(id, buttonId));
+  for (const [id, label] of [["credential-password", "密码"], ["credential-two-factor", "密钥"]]) {
+    const button = field(id + "-reveal");
+    button.addEventListener("click", () => {
+      if (button.disabled || !field(id).value) return;
+      const reveal = field(id).type === "password";
+      field(id).type = reveal ? "text" : "password";
+      button.textContent = (reveal ? "隐藏" : "显示") + label;
+      button.setAttribute("aria-pressed", String(reveal));
+    });
+  }
   field("confirm-dialog").addEventListener("cancel", (event) => { if (saving) event.preventDefault(); });
   field("confirm-dialog").addEventListener("close", () => {
     selection = null;

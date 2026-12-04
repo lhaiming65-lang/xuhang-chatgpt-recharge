@@ -6,7 +6,7 @@ const TRANSITIONS = {
   completed: [],
   failed: ["pending"],
 };
-const ORDER_FIELDS = "order_id, plan, account_email, status, created_at, updated_at, " +
+const ORDER_FIELDS = "order_id, plan, account_email, recharge_method, status, created_at, updated_at, " +
   "(session_ciphertext IS NOT NULL) AS has_session, session_expires_at";
 const ROUTES = new Set([
   "/api/voucher/check", "/api/orders/preview", "/api/orders/create", "/api/orders/lookup",
@@ -151,6 +151,39 @@ function readSession(data) {
   return { token, email: emails[0], expiresAt: new Date(expires).toISOString() };
 }
 
+function rechargeMethod(value = "session") {
+  if (value !== "session" && value !== "account") throw new ApiError(400, "请选择有效的充值通道。");
+  return value;
+}
+
+function readCredentialInput(data) {
+  const method = rechargeMethod(data.rechargeMethod);
+  if (method === "session") {
+    const session = readSession(data);
+    return { method, email: session.email, plaintext: session.token, expiresAt: session.expiresAt };
+  }
+  if (data.consent !== true) throw new ApiError(400, "请确认授权商家使用账号、密码和 2FA 密钥处理本次充值订单。");
+  const account = data.account;
+  if (!account || typeof account !== "object" || Array.isArray(account)) throw new ApiError(400, "请填写账号、密码和 2FA 密钥。");
+  const email = emailAddress(account.email);
+  const password = account.password;
+  if (typeof password !== "string" || !password.length || password.length > 1024) {
+    throw new ApiError(400, "请填写账号密码，长度应为 1 至 1024 个字符。");
+  }
+  const normalized = typeof account.twoFactorSecret === "string"
+    ? account.twoFactorSecret.replace(/[\s-]/g, "").toUpperCase() : "";
+  const secret = /^([A-Z2-7]{16,128})(={0,6})$/.exec(normalized);
+  const expectedPadding = { 0:0, 2:6, 4:4, 5:3, 7:1 }[secret?.[1].length % 8];
+  if (!secret || expectedPadding === undefined || (secret[2] && secret[2].length !== expectedPadding)) {
+    throw new ApiError(400, "请填写 16 至 128 位 Base32 格式的 2FA 长期密钥，6 位动态验证码无法用于此通道。");
+  }
+  const twoFactorSecret = secret[1];
+  return {
+    method, email, plaintext: JSON.stringify({ email, password, twoFactorSecret }),
+    expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
+  };
+}
+
 async function encryptionKey(env) {
   if (typeof env.SESSION_ENCRYPTION_KEY !== "string" || !/^[a-f0-9]{64}$/i.test(env.SESSION_ENCRYPTION_KEY)) {
     throw new ApiError(503, "登录凭据加密服务尚未配置，请稍后重试。");
@@ -163,16 +196,16 @@ function base64(bytes) {
   return btoa(Array.from(bytes, byte => String.fromCharCode(byte)).join(""));
 }
 
-async function encryptSession(env, orderId, token) {
+async function encryptCredential(env, orderId, plaintext) {
   const key = await encryptionKey(env);
   const iv = crypto.getRandomValues(new Uint8Array(12));
   const ciphertext = await crypto.subtle.encrypt({
     name: "AES-GCM", iv, additionalData: new TextEncoder().encode(orderId)
-  }, key, new TextEncoder().encode(token));
+  }, key, new TextEncoder().encode(plaintext));
   return "v1." + base64(iv) + "." + base64(new Uint8Array(ciphertext));
 }
 
-async function decryptSession(env, orderId, stored) {
+async function decryptCredential(env, orderId, stored) {
   const key = await encryptionKey(env);
   const [version, iv, encrypted] = stored.split(".");
   if (version !== "v1" || !iv || !encrypted) throw new ApiError(503, "登录凭据暂时无法读取。");
@@ -186,7 +219,7 @@ async function decryptSession(env, orderId, stored) {
 function orderView(row, admin = false) {
   const email = row.account_email;
   return {
-    id: row.order_id, plan: row.plan,
+    id: row.order_id, plan: row.plan, rechargeMethod: row.recharge_method,
     email: admin ? email : email.charAt(0) + "***" + email.slice(email.indexOf("@")),
     status: row.status, createdAt: row.created_at, updatedAt: row.updated_at,
     ...(admin ? {
@@ -218,15 +251,15 @@ async function createOrder(env, data, hash) {
   const db = env.DB;
   const voucher = await getVoucher(db, hash);
   if (voucher.order_id) return { order: orderView(voucher) };
-  const session = readSession(data);
+  const credential = readCredentialInput(data);
   const id = "GPT-" + crypto.randomUUID().replaceAll("-", "").toUpperCase();
   const now = new Date().toISOString();
-  const encrypted = await encryptSession(env, id, session.token);
+  const encrypted = await encryptCredential(env, id, credential.plaintext);
   // The conditional update reserves the voucher and records the order in a single write.
   const row = await db.prepare(
-    "UPDATE vouchers SET order_id=?,account_email=?,status='pending',created_at=?,updated_at=?,session_ciphertext=?,session_expires_at=? " +
+    "UPDATE vouchers SET order_id=?,account_email=?,recharge_method=?,status='pending',created_at=?,updated_at=?,session_ciphertext=?,session_expires_at=? " +
     "WHERE code_hash=? AND order_id IS NULL RETURNING " + ORDER_FIELDS
-  ).bind(id, session.email, now, now, encrypted, session.expiresAt, hash).first();
+  ).bind(id, credential.email, credential.method, now, now, encrypted, credential.expiresAt, hash).first();
   if (row) return { order: orderView(row) };
   const existing = await getVoucher(db, hash);
   return { order: orderView(existing) };
@@ -236,35 +269,43 @@ async function previewOrder(db, data, hash) {
   const voucher = await getVoucher(db, hash);
   if (voucher.order_id) {
     const order = orderView(voucher);
-    return { plan: voucher.plan, email: order.email, order };
+    return { plan: voucher.plan, email: order.email, rechargeMethod: order.rechargeMethod, order };
   }
-  return { plan: voucher.plan, email: readSession(data).email, order: null };
+  const credential = readCredentialInput(data);
+  return { plan: voucher.plan, email: credential.email, rechargeMethod: credential.method, order: null };
 }
 
 async function getCredential(env, { id }) {
   if (typeof id !== "string" || !/^GPT-[0-9A-F]{32}$/.test(id)) throw new ApiError(400, "订单编号无效。");
   const row = await env.DB.prepare(
-    "SELECT status,session_ciphertext,session_expires_at FROM vouchers WHERE order_id=?"
+    "SELECT status,recharge_method,session_ciphertext,session_expires_at FROM vouchers WHERE order_id=?"
   ).bind(id).first();
   if (!row) throw new ApiError(404, "未找到此订单。");
   if (!["pending", "processing"].includes(row.status) || !row.session_ciphertext || row.session_expires_at <= new Date().toISOString()) {
     throw new ApiError(409, "此订单没有可读取的有效期内登录凭据。");
   }
-  const token = await decryptSession(env, id, row.session_ciphertext);
+  const plaintext = await decryptCredential(env, id, row.session_ciphertext);
   // Recheck after decryption so a concurrent completion cannot release a cleared credential.
   const stillActive = await env.DB.prepare(
     "SELECT order_id FROM vouchers WHERE order_id=? AND status IN ('pending','processing') " +
     "AND session_ciphertext=? AND session_expires_at>?"
   ).bind(id, row.session_ciphertext, new Date().toISOString()).first();
   if (!stillActive) throw new ApiError(409, "订单或登录凭据已有变更，请刷新列表。");
-  return { accessToken: token, expiresAt: row.session_expires_at };
+  if (row.recharge_method === "account") {
+    const account = JSON.parse(plaintext);
+    return {
+      rechargeMethod: "account", email: account.email, password: account.password,
+      twoFactorSecret: account.twoFactorSecret, expiresAt: row.session_expires_at,
+    };
+  }
+  return { rechargeMethod: "session", accessToken: plaintext, expiresAt: row.session_expires_at };
 }
 
 function isStatus(value) {
   return typeof value === "string" && Object.hasOwn(TRANSITIONS, value);
 }
 
-async function listOrders(db, { status, limit = 100, cursor }) {
+async function listOrders(db, { status, rechargeMethod: method, limit = 100, cursor }) {
   if (!Number.isInteger(limit) || limit < 1 || limit > 100) throw new ApiError(400, "每页订单数应在 1 至 100 之间。");
   const where = ["order_id IS NOT NULL"];
   const args = [];
@@ -272,6 +313,10 @@ async function listOrders(db, { status, limit = 100, cursor }) {
     if (!isStatus(status)) throw new ApiError(400, "订单状态无效。");
     where.push("status=?");
     args.push(status);
+  }
+  if (method !== undefined) {
+    where.push("recharge_method=?");
+    args.push(rechargeMethod(method));
   }
   if (cursor !== undefined) {
     const match = typeof cursor === "string" && /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z)\/(GPT-[0-9A-F]{32})$/.exec(cursor);

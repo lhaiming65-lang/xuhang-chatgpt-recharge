@@ -57,7 +57,7 @@ button:disabled { opacity: .48; cursor: default; }
 .result { border-top: 1px solid var(--line); margin-top: 1.2rem; }
 textarea { font-family: ui-monospace, Consolas, monospace; resize: vertical; }
 .section-head { justify-content: space-between; }
-.filters { margin: 1.5rem 0 1rem; gap: .7rem; }
+.filters { margin: 1.5rem 0 1rem; gap: .7rem; flex-wrap: wrap; }
 .filters label { margin: 0; }
 .filters select { width: auto; min-width: 8rem; }
 .table-scroll { overflow-x: auto; }
@@ -86,6 +86,10 @@ dd { margin: 0; overflow-wrap: anywhere; }
 #credential-dialog { max-width: min(35rem, 90vw); max-height: calc(100dvh - 2rem); overflow-y: auto; }
 #credential-value { font-size: .875rem; line-height: 1.5; word-break: break-all; }
 #credential-dialog .dialog-actions { flex-wrap: wrap; margin-top: 1rem; }
+.credential-field, .credential-field-actions { display: flex; gap: .5rem; }
+.credential-field input { min-width: 0; flex: 1; }
+.credential-field button { flex: none; }
+.credential-field-actions { margin-top: .5rem; flex-wrap: wrap; }
 @media (max-width: 900px) {
   .columns { grid-template-columns: 1fr; }
 }

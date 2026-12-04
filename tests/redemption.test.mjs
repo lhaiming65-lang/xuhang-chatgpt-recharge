@@ -111,7 +111,7 @@ test("历史库升级、登录信息解析和凭据的有效期与绑定", async
     }), env);
     return { status:res.status, data:await res.json() };
   }
-  assert.equal((await env.DB.prepare("PRAGMA user_version").first()).user_version, 2);
+  assert.equal((await env.DB.prepare("PRAGMA user_version").first()).user_version, 3);
   assert.equal((await post("orders/lookup", { code:oldCode })).data.order.id, oldId);
   assert.equal((await post("orders/create", { code:oldCode, email:"legacy@example.com" })).data.order.id, oldId);
   const legacyRow = (await post("admin/orders", {}, true)).data.orders[0];
@@ -150,4 +150,124 @@ test("历史库升级、登录信息解析和凭据的有效期与绑定", async
   assert.equal((await post("orders/create", sessionData(codes[2]))).status, 503);
   assert.equal((await post("voucher/check", {code:codes[2]})).data.order, null);
   env.SESSION_ENCRYPTION_KEY = key;
+});
+
+test("账号通道加密、双通道并发核销及凭据清理", async t => {
+  const dir = mkdtempSync(join(tmpdir(), "recharge-account-"));
+  const env = {
+    DB: openDatabase(join(dir, "orders.sqlite")), ADMIN_TOKEN: randomBytes(32).toString("hex"),
+    SESSION_ENCRYPTION_KEY: randomBytes(32).toString("hex"),
+  };
+  t.after(() => { env.DB.close(); rmSync(dir, { recursive: true, force: true }); });
+  async function post(path, data, admin = false) {
+    const headers = { "Content-Type": "application/json" };
+    if (admin) headers.Authorization = "Bearer " + env.ADMIN_TOKEN;
+    const response = await handleApi(new Request("https://shop.test/api/" + path, {
+      method: "POST", headers, body: JSON.stringify(data),
+    }), env);
+    return { status: response.status, data: await response.json() };
+  }
+  const { codes } = (await post("admin/vouchers", {plan:"ChatGPT Plus",count:5}, true)).data;
+  const account = {
+    email:"synthetic-account@example.com", password:"  synthetic password  ",
+    twoFactorSecret:"jbsw-y3dp ehpk3pxp",
+  };
+  const data = { code:codes[0],rechargeMethod:"account",account,consent:true };
+  assert.equal((await post("orders/preview", {...data,consent:false})).status, 400);
+  const invalids = [
+    {...account, password:""}, {...account,password:"x".repeat(1025)},
+    {...account,twoFactorSecret:"123456"}, {...account,twoFactorSecret:"INVALID-SECRET-0189"},
+    {...account,twoFactorSecret:"A".repeat(17)}, {...account,twoFactorSecret:"A".repeat(16)+"="},
+    {...account,email:"not-an-email"},
+  ];
+  for (const invalid of invalids) {
+    const res = await post("orders/preview", {...data,account:invalid});
+    assert.equal(res.status, 400);
+    assert(!JSON.stringify(res).includes(account.password));
+  }
+  assert.equal((await post("orders/preview", {...data,rechargeMethod:"unexpected"})).status, 400);
+  const preview = (await post("orders/preview", data)).data;
+  assert.deepEqual(preview, {plan:"ChatGPT Plus",email:account.email,rechargeMethod:"account",order:null});
+  assert.equal((await post("voucher/check", {code:data.code})).data.order, null);
+  const created = (await post("orders/create", data)).data.order;
+  assert.equal(created.rechargeMethod, "account");
+  assert.equal(created.email, "s***@example.com");
+  const stored = await env.DB.prepare("SELECT * FROM vouchers WHERE order_id=?").bind(created.id).first();
+  assert(!JSON.stringify(stored).includes(account.password));
+  assert(!JSON.stringify(stored).includes("JBSWY3DPEHPK3PXP"));
+  assert.equal((await post("admin/credential", {id:created.id})).status, 401);
+  const opened = (await post("admin/credential", {id:created.id}, true)).data;
+  assert.equal(opened.rechargeMethod, "account");
+  assert.equal(opened.email, account.email);
+  assert.equal(opened.password, account.password);
+  assert.equal(opened.twoFactorSecret, "JBSWY3DPEHPK3PXP");
+  assert(Date.parse(opened.expiresAt) <= Date.now() + 86400000);
+  const list = (await post("admin/orders", {rechargeMethod:"account"}, true)).data;
+  assert.equal(list.orders.length, 1);
+  assert.equal(list.orders[0].rechargeMethod, "account");
+  for (const res of [created, preview, list, (await post("orders/lookup", {code:data.code})).data]) {
+    assert(!JSON.stringify(res).includes(account.password));
+    assert(!JSON.stringify(res).includes("JBSWY3DPEHPK3PXP"));
+  }
+  const mixed = await Promise.all(Array.from({length:8}, (_,index) => post("orders/create", index % 2
+    ? sessionData(codes[1], "session-race@example.com") : {...data,code:codes[1]})));
+  const winner = mixed[0].data.order;
+  for (const res of mixed) {
+    assert.equal(res.status, 200);
+    assert.equal(res.data.order.id, winner.id);
+    assert.equal(res.data.order.rechargeMethod, winner.rechargeMethod);
+  }
+  const credentials = (await post("admin/credential", {id:winner.id}, true)).data;
+  assert.equal(credentials.rechargeMethod, winner.rechargeMethod);
+  assert.equal((await env.DB.prepare("SELECT count(*) AS count FROM vouchers WHERE order_id=?").bind(winner.id).first()).count, 1);
+  await post("admin/update", {id:created.id,status:"completed"}, true);
+  assert.equal((await post("admin/credential", {id:created.id}, true)).status, 409);
+  assert.equal((await env.DB.prepare("SELECT session_ciphertext FROM vouchers WHERE order_id=?").bind(created.id).first()).session_ciphertext, null);
+  await env.DB.prepare("UPDATE vouchers SET session_expires_at='2000-01-01T00:00:00.000Z' WHERE order_id=?").bind(winner.id).run();
+  assert.equal((await post("admin/credential", {id:winner.id}, true)).status, 409);
+  assert.equal((await env.DB.prepare("SELECT session_ciphertext FROM vouchers WHERE order_id=?").bind(winner.id).first()).session_ciphertext, null);
+  const key = env.SESSION_ENCRYPTION_KEY;
+  delete env.SESSION_ENCRYPTION_KEY;
+  assert.equal((await post("orders/create", {...data,code:codes[2]})).status, 503);
+  assert.equal((await post("voucher/check", {code:codes[2]})).data.order, null);
+  env.SESSION_ENCRYPTION_KEY = key;
+  const padded = (await post("orders/create", {
+    ...data,code:codes[3],account:{...account,twoFactorSecret:"A".repeat(18)+"======"}
+  })).data.order;
+  assert.equal((await post("admin/credential", {id:padded.id}, true)).data.twoFactorSecret, "A".repeat(18));
+});
+
+test("v2 历史 Token 密文升级后继续读取", async t => {
+  const dir = mkdtempSync(join(tmpdir(), "recharge-v2-"));
+  const filename = join(dir, "orders.sqlite");
+  const keyBytes = randomBytes(32);
+  const key = await crypto.subtle.importKey("raw", keyBytes, "AES-GCM", false, ["encrypt"]);
+  const id = "GPT-" + "B".repeat(32);
+  const token = "synthetic-v2-token-" + randomBytes(24).toString("hex");
+  const iv = randomBytes(12);
+  const ciphertext = await crypto.subtle.encrypt({name:"AES-GCM",iv,additionalData:new TextEncoder().encode(id)}, key, new TextEncoder().encode(token));
+  const stored = "v1." + iv.toString("base64") + "." + Buffer.from(ciphertext).toString("base64");
+  const legacy = new DatabaseSync(filename);
+  for (const migration of ["001_initial.sql","002_session.sql"]) {
+    legacy.exec(readFileSync(new URL("../server/" + migration, import.meta.url), "utf8"));
+  }
+  const now = new Date().toISOString();
+  legacy.prepare("INSERT INTO vouchers VALUES (?,?,?,?,?,?,?,?,?,?)").run(
+    "synthetic-old-hash", "ChatGPT Plus", now, id, "legacy@example.com", "pending", now, now,
+    stored, new Date(Date.now()+3600000).toISOString(),
+  );
+  legacy.exec("PRAGMA user_version=2");
+  legacy.close();
+  const env = {DB:openDatabase(filename),ADMIN_TOKEN:randomBytes(32).toString("hex"),SESSION_ENCRYPTION_KEY:keyBytes.toString("hex")};
+  t.after(() => {env.DB.close();rmSync(dir,{recursive:true,force:true});});
+  const row = await env.DB.prepare("SELECT recharge_method,session_ciphertext FROM vouchers WHERE order_id=?").bind(id).first();
+  assert.equal(row.recharge_method, "session");
+  assert.equal(row.session_ciphertext, stored);
+  const response = await handleApi(new Request("https://shop.test/api/admin/credential", {
+    method:"POST",headers:{"Content-Type":"application/json",Authorization:"Bearer "+env.ADMIN_TOKEN},body:JSON.stringify({id}),
+  }), env);
+  assert.equal(response.status, 200);
+  const data = await response.json();
+  assert.equal(data.rechargeMethod, "session");
+  assert.equal(data.accessToken, token);
 });
