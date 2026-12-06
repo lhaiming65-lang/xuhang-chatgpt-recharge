@@ -15,7 +15,7 @@
     <div class="wrap mast-inner">
       <a class="brand" href="/" aria-label="续航充值中心"><span class="brand-tile" aria-hidden="true"><svg viewBox="0 0 36 36" width="29" height="29"><path fill="currentColor" d="m5 11 13-7 13 7-13 7-13-7Zm0 7 5.7-3.1 7.3 4 7.3-4L31 18l-13 7-13-7Zm0 7 5.7-3.1 7.3 4 7.3-4L31 25l-13 7-13-7Z"/></svg></span>续航</a>
       <span class="divider"></span><span class="mast-title">超级管理员</span>
-      <nav aria-label="后台导航"><a href="/supplier">供应商入口</a><a href="/">充值中心</a><button id="logout" class="quiet" type="button" hidden>退出</button></nav>
+      <nav aria-label="后台导航"><a href="/supplier">供应商入口</a><a href="/">充值中心</a></nav>
     </div>
   </header>
   <main class="wrap">
@@ -31,7 +31,21 @@
       </form>
     </section>
     <div id="workspace" hidden>
-      <div class="dashboard-head"><div><p class="eyebrow" id="identity">超级管理员</p><h1>充值运营中心</h1></div><p class="sync-state" id="sync-state" role="status">每 5 秒同步订单</p></div>
+      <div class="admin-shell">
+        <aside class="admin-sidebar" aria-label="后台目录">
+          <a class="sidebar-brand" href="/"><span class="brand-tile" aria-hidden="true"><svg viewBox="0 0 36 36" width="27" height="27"><path fill="currentColor" d="m5 11 13-7 13 7-13 7-13-7Zm0 7 5.7-3.1 7.3 4 7.3-4L31 18l-13 7-13-7Zm0 7 5.7-3.1 7.3 4 7.3-4L31 25l-13 7-13-7Z"/></svg></span><span>续航充值中心</span></a>
+          <nav class="business-nav">
+            <a class="active" href="#overview">⌂ <span>运营首页</span></a>
+            <a href="#orders-title">▣ <span>订单管理</span></a>
+            <a href="#issue-title">▤ <span>卡密管理</span></a>
+            <a href="#supplier-title">♙ <span>供应商管理</span></a>
+            <a href="#supplier-title">⚙ <span>系统设置</span></a>
+            <a href="#help"><span>?</span> <span>帮助中心</span></a>
+          </nav>
+          <div class="sidebar-footer"><span id="identity">超级管理员</span><button id="logout" class="quiet" type="button" hidden>退出登录</button></div>
+        </aside>
+        <div class="dashboard-content" id="overview">
+      <div class="dashboard-head"><div class="page-title"><button class="sidebar-toggle" type="button" aria-label="收起目录">☰</button><div><p class="eyebrow">管理工作台</p><h1>运营首页</h1></div></div><p class="sync-state" id="sync-state" role="status">每 5 秒同步订单</p></div>
       <div class="metrics" aria-label="订单概览"><div><span>待领取</span><strong id="metric-queue">—</strong></div><div><span>全部订单</span><strong id="metric-mine">—</strong></div><div><span>处理中</span><strong id="metric-processing">—</strong></div><div><span>已完成</span><strong id="metric-completed">—</strong></div></div>
       <div class="columns">
         <section class="panel issue" aria-labelledby="issue-title">
@@ -87,6 +101,8 @@
         <p class="feedback" id="suppliers-feedback" role="status"></p>
         <div class="table-scroll"><table><thead><tr><th>供应商</th><th>登录用户名</th><th>状态</th><th>操作</th></tr></thead><tbody id="suppliers"></tbody></table></div>
       </section>
+        </div>
+      </div>
     </div>
   </main>
   <dialog id="confirm-dialog" aria-labelledby="confirm-title" aria-describedby="confirm-note">

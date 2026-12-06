@@ -826,5 +826,21 @@
       }
     }
   });
+  if (typeof document.querySelector !== "function") {
+    window.addEventListener("pagehide", () => clearSession());
+    return;
+  }
+  document.querySelector(".sidebar-toggle")?.addEventListener("click", (event) => {
+    const shell = document.querySelector(".admin-shell");
+    if (!shell) return;
+    const collapsed = shell.classList.toggle("sidebar-collapsed");
+    event.currentTarget.setAttribute("aria-expanded", String(!collapsed));
+  });
+  for (const link of document.querySelectorAll(".business-nav a")) {
+    link.addEventListener("click", () => {
+      for (const item of document.querySelectorAll(".business-nav a")) item.classList.remove("active");
+      link.classList.add("active");
+    });
+  }
   window.addEventListener("pagehide", () => clearSession());
 })();

@@ -8,12 +8,12 @@
   font-family: Inter, "Microsoft YaHei UI", "PingFang SC", sans-serif;
   font-size: 100%;
   color: var(--ink);
-  background: #f3f5fa;
+  background: #edf5f9;
 }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
 body { margin: 0; }
-.wrap { width: min(92%, 1440px); margin-inline: auto; }
+.wrap { width: min(96%, 1500px); margin-inline: auto; }
 .mast { background: var(--navy); color: #fff; }
 .mast-inner, .mast nav, .brand, .section-head, .filters, .pager, .dialog-actions {
   display: flex; align-items: center; gap: 1rem;
@@ -102,6 +102,23 @@ dd { margin: 0; overflow-wrap: anywhere; }
 .queue-tabs button { padding: .8rem; color: var(--muted); background: transparent; border-bottom: 2px solid transparent; }
 .queue-tabs .selected { color: var(--indigo); border-color: var(--indigo); }
 .supplier-management { margin-top: 1.25rem; }
+.admin-shell { display: flex; min-height: calc(100dvh - 9rem); margin-top: -1.2rem; background: #f7fbfd; border: 1px solid #dceaf1; box-shadow: 0 12px 35px #42708d12; }
+.admin-sidebar { width: 225px; flex: 0 0 225px; background: linear-gradient(180deg,#e7f3f8 0%,#f8fbfc 72%,#fff 100%); border-right: 1px solid #d4e4ec; display: flex; flex-direction: column; }
+.sidebar-brand { display: flex; align-items: center; gap: .7rem; padding: 1.25rem 1rem; color: #123c59; font-size: 1.08rem; font-weight: 750; text-decoration: none; }
+.sidebar-brand .brand-tile { background: #1684a8; width: 2rem; height: 2rem; }
+.business-nav { display: grid; gap: .35rem; padding: .55rem .45rem; }
+.business-nav a { display: flex; align-items: center; gap: .8rem; padding: .78rem .85rem; color: #315773; text-decoration: none; border-radius: .85rem; font-size: .94rem; }
+.business-nav a:first-letter { color: #1684a8; font-size: 1.05rem; }
+.business-nav a:hover, .business-nav a.active { background: #d5edf7; color: #11668e; }
+.sidebar-footer { margin-top: auto; padding: 1rem; border-top: 1px solid #d4e4ec; color: #58758a; display: flex; flex-direction: column; gap: .7rem; font-size: .82rem; }
+.sidebar-footer .quiet { color: #315773; border-color: #a8c4d2; }
+.dashboard-content { min-width: 0; flex: 1; padding: 1.6rem 1.8rem 2.5rem; }
+.page-title { display:flex; align-items:center; gap:.85rem; }
+.sidebar-toggle { background: transparent; color: #56778a; padding: .3rem; font-size: 1.15rem; }
+.sidebar-collapsed .admin-sidebar { width: 68px; flex-basis: 68px; }
+.sidebar-collapsed .sidebar-brand { justify-content: center; padding-inline: .35rem; }
+.sidebar-collapsed .sidebar-brand span:last-child, .sidebar-collapsed .business-nav span:last-child, .sidebar-collapsed .sidebar-footer span { display: none; }
+.sidebar-collapsed .business-nav a { justify-content: center; padding-inline: .3rem; font-size: 1.1rem; }
 .supplier-create-form { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)) auto; gap: 1rem; align-items: end; }
 .supplier-create-form .primary { width: auto; margin: 0; }
 .totp-panel { background: #f0f3ff; border: 1px solid #d8ddf6; border-radius: .7rem; padding: 1rem; display: grid; grid-template-columns: 1fr auto; gap: .45rem 1rem; align-items: center; margin-top: 1.2rem; }
@@ -119,6 +136,8 @@ dd { margin: 0; overflow-wrap: anywhere; }
 .evidence-selected .hint { overflow-wrap: anywhere; }
 #evidence-dialog .dialog-actions { margin-top: 1rem; flex-wrap: wrap; }
 @media (max-width: 900px) {
+  .admin-sidebar { width: 190px; flex-basis: 190px; }
+  .dashboard-content { padding-inline: 1rem; }
   .columns { grid-template-columns: 1fr; }
   .supplier-create-form { grid-template-columns: 1fr 1fr; }
 }
@@ -136,4 +155,12 @@ dd { margin: 0; overflow-wrap: anywhere; }
   .supplier-create-form { grid-template-columns: 1fr; }
   .mast-inner { flex-wrap: wrap; padding-block: .8rem; }
   .mast nav { flex-wrap: wrap; }
+  .admin-shell { margin-inline: -.45rem; }
+  .admin-sidebar { width: 62px; flex-basis: 62px; }
+  .sidebar-brand { justify-content: center; padding-inline: .35rem; }
+  .sidebar-brand span:last-child, .business-nav span:last-child, .sidebar-footer span { display: none; }
+  .business-nav a { justify-content: center; padding-inline: .3rem; font-size: 1.15rem; }
+  .sidebar-footer { align-items: center; padding-inline: .3rem; }
+  .sidebar-footer .quiet { font-size: .7rem; padding: .35rem; }
+  .dashboard-content { padding: 1rem .7rem 2rem; }
 }
