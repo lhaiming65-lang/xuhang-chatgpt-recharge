@@ -461,7 +461,7 @@ const dateFormatter = new Intl.DateTimeFormat("zh-CN", {
   year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false,
 });
 
-function orderCard(order) {
+function orderCard(order, code) {
   let [label, explanation] = Object.hasOwn(statuses, order.status)
     ? statuses[order.status] : ["状态待确认", "请稍后重新查询订单。"];
   if (order.deliveryStatus === "verifying") {
@@ -481,6 +481,11 @@ function orderCard(order) {
   ];
   for (const [key, value] of items) details.append(makeElement("dt", key), makeElement("dd", value));
   card.append(heading, makeElement("p", explanation, "result-description"), details);
+  if(order.status==="completed"){
+    const notice=makeElement("p",order.customerConfirmedAt?"你已确认充值完成。":"商家已完成充值，请登录账号核对后确认到账。","result-description");card.append(notice);
+    if(order.customerConfirmedAt){details.append(makeElement("dt","客户确认时间"),makeElement("dd",dateFormatter.format(new Date(order.customerConfirmedAt))));}
+    else {const confirm=makeElement("button","确认充值完成","primary");confirm.type="button";confirm.addEventListener("click",async()=>{if(!window.confirm("确认会员已到账，完成本次订单？"))return;confirm.disabled=true;try{const result=await post("/api/orders/confirm",{code,id:order.id});if(card.isConnected)card.replaceWith(orderCard(result.order,code));}catch(error){notice.textContent=error.message;confirm.disabled=false;}});card.append(confirm);}
+  }
   return card;
 }
 
@@ -497,7 +502,7 @@ function showOrder(order) {
   const refresh = document.querySelector("#refresh");
   mainOrderWatcher = createOrderWatcher({
     isActive: () => viewingOrder && !queryDialog.open && container.isConnected,
-    render: nextOrder => container.replaceChildren(orderCard(nextOrder)),
+    render: nextOrder => container.replaceChildren(orderCard(nextOrder,currentCode)),
     errorNode: formContent.querySelector(".error"),
     noticeNode: formContent.querySelector("#order-notice"),
     button: refresh,
@@ -556,7 +561,7 @@ queryForm.addEventListener("submit", event => {
     queryResult.replaceChildren();
     queryOrderWatcher = createOrderWatcher({
       isActive: () => queryDialog.open,
-      render: order => queryResult.replaceChildren(orderCard(order)),
+      render: order => queryResult.replaceChildren(orderCard(order,code)),
       errorNode: queryError,
       noticeNode: queryNotice,
       button: queryForm.querySelector("button"),

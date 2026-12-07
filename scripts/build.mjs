@@ -26,6 +26,7 @@ await copyFile(file("server/008_settlement.sql"), file("dist/.openai/drizzle/000
 await copyFile(file("server/009_voucher_admin.sql"), file("dist/.openai/drizzle/0008_voucher_admin.sql"));
 await copyFile(file("server/010_profit.sql"), file("dist/.openai/drizzle/0009_profit.sql"));
 await copyFile(file("server/011_currency.sql"), file("dist/.openai/drizzle/0010_currency.sql"));
+await copyFile(file("server/012_customer_confirmation.sql"), file("dist/.openai/drizzle/0011_customer_confirmation.sql"));
 await writeFile(file("dist/.openai/drizzle/meta/_journal.json"), JSON.stringify({
   version:"7", dialect:"sqlite",
   entries:[
@@ -39,7 +40,8 @@ await writeFile(file("dist/.openai/drizzle/meta/_journal.json"), JSON.stringify(
     {idx:7,version:"6",when:1796659200000,tag:"0007_settlement",breakpoints:true},
     {idx:8,version:"6",when:1796745600000,tag:"0008_voucher_admin",breakpoints:true},
     {idx:9,version:"6",when:1796832000000,tag:"0009_profit",breakpoints:true},
-    {idx:10,version:"6",when:1796918400000,tag:"0010_currency",breakpoints:true}
+    {idx:10,version:"6",when:1796918400000,tag:"0010_currency",breakpoints:true},
+    {idx:11,version:"6",when:1797004800000,tag:"0011_customer_confirmation",breakpoints:true}
   ]
 }));
 console.log("Built and validated the Worker and database migration.");

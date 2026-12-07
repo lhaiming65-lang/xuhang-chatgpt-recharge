@@ -29,6 +29,7 @@
   let ordersLoading = false;
   let orderFingerprint = "";
   let evidenceOrder;
+  let manualSuccessMode=false;
   let evidenceUrl;
   let pendingEvidenceFile;
   let pendingEvidenceUrl;
@@ -223,6 +224,7 @@
       detail(planCell, dateFormat.format(new Date(order.createdAt)));
       const statusLabel = order.deliveryStatus === "verifying" ? "核验中" : order.deliveryStatus === "verification_failed" ? "核验未通过" : names[order.status] || "未知";
       const statusCell = cell(row, statusLabel, "pill " + order.status);
+      if(order.status==="completed")detail(statusCell,order.customerConfirmedAt?"客户已确认":"待客户确认");
       if (order.supplierId) detail(statusCell, suppliers.find(item => item.id === order.supplierId)?.name || "已领取");
       if (order.verificationMessage) detail(statusCell, order.verificationMessage);
       if (order.baselineMessage && !order.baselineReady) detail(statusCell, order.baselineMessage);
@@ -275,6 +277,9 @@
         complete.type = "button"; complete.className = "row-action";
         complete.textContent = order.deliveryStatus === "verification_failed" ? "重新核验" : "提交充值结果";
         complete.addEventListener("click", () => openEvidence(order, true)); list.append(complete);
+      }
+      if(canManage && ["pending","processing"].includes(order.status) && order.deliveryStatus!=="verifying"){
+        const success=document.createElement("button");success.type="button";success.className="row-action";success.textContent="充值成功";success.addEventListener("click",()=>openEvidence(order,true,true));list.append(success);
       }
       if (canManage && order.hasEvidence) {
         const evidence = document.createElement("button");
@@ -453,7 +458,8 @@
     field("evidence-existing").hidden = false;
   }
 
-  async function openEvidence(order, editable) {
+  async function openEvidence(order, editable, manual=false) {
+    manualSuccessMode=manual;
     closeEvidence();
     evidenceOrder = order;
     const request = evidenceRequest;
@@ -461,7 +467,7 @@
     field("evidence-form").hidden = !editable;
     field("evidence-complete").hidden = !editable;
     field("evidence-complete").disabled = false;
-    field("evidence-complete").textContent = order.rechargeMethod === "session" ? "提交并核验会员" : "确认充值完成";
+    field("evidence-complete").textContent = manual ? "确认充值成功" : order.rechargeMethod === "session" ? "提交并核验会员" : "确认充值完成";
     feedback("evidence-feedback", order.rechargeMethod === "session" && editable ? "Session 订单将核验会员状态，截图可选。" : "");
     field("evidence-dialog").showModal();
     if (editable) field("evidence-paste-zone").focus();
@@ -700,14 +706,15 @@
     if (pendingEvidenceFile) {
       feedback("evidence-feedback", "请先保存刚选择或粘贴的截图，再确认充值完成。", true); return;
     }
-    if (evidenceOrder.rechargeMethod === "account" && !evidenceOrder.hasEvidence) {
+    if ((manualSuccessMode || evidenceOrder.rechargeMethod === "account") && !evidenceOrder.hasEvidence) {
       feedback("evidence-feedback", "请先上传并保存本次充值截图。",true); return;
     }
+    if(manualSuccessMode && !window.confirm("确认已实际充值成功？将根据已保存截图完成订单并计入结算。"))return;
     const request = evidenceRequest, session = generation;
     setEvidenceBusy(true);
     feedback("evidence-feedback", "正在提交充值结果…");
     try {
-      const result = await post("update", {id:evidenceOrder.id,status:"completed"});
+      const result = await post("update", {id:evidenceOrder.id,status:"completed",manualSuccess:manualSuccessMode});
       if (request !== evidenceRequest || session !== generation) return;
       closeEvidence();
       const message = result.order?.deliveryStatus === "verification_failed" ? "会员核验未通过，请检查订单后重新核验。" : result.order?.status === "completed" ? "订单已完成。" : "已提交，正在核验会员状态。";

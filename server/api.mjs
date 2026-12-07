@@ -8,12 +8,12 @@ const TRANSITIONS = {
   completed: [],
   failed: ["pending"],
 };
-const ORDER_FIELDS = "order_id, plan, account_email, recharge_method, status, created_at, updated_at, " +
+const ORDER_FIELDS = "customer_confirmed_at,order_id, plan, account_email, recharge_method, status, created_at, updated_at, " +
   "(session_ciphertext IS NOT NULL) AS has_session, session_expires_at, supplier_id, delivery_status, " +
   "(evidence_key IS NOT NULL) AS has_evidence, verification_message, verification_expires_at, " +
   "(verify_baseline IS NOT NULL) AS baseline_ready, baseline_message, baseline_expires_at";
 const ROUTES = new Set([
-  "/api/voucher/check", "/api/orders/preview", "/api/orders/create", "/api/orders/lookup",
+  "/api/orders/confirm", "/api/voucher/check", "/api/orders/preview", "/api/orders/create", "/api/orders/lookup",
   "/api/admin/vouchers", "/api/admin/orders", "/api/admin/update", "/api/admin/credential",
   "/api/admin/me", "/api/admin/suppliers", "/api/admin/claim", "/api/admin/assign", "/api/admin/evidence",
   "/api/supplier/login", "/api/admin/logout",
@@ -362,7 +362,7 @@ function orderView(row, actor = null) {
   return {
     id: row.order_id, plan: row.plan, rechargeMethod: row.recharge_method,
     email: canManage ? email : email.charAt(0) + "***" + email.slice(email.indexOf("@")),
-    status: row.status, createdAt: row.created_at, updatedAt: row.updated_at,
+    customerConfirmedAt:row.customer_confirmed_at||null,status: row.status, createdAt: row.created_at, updatedAt: row.updated_at,
     deliveryStatus: row.delivery_status, hasEvidence:Boolean(row.has_evidence),
     verificationMessage: row.verification_message || "",
     ...(actor ? {
@@ -637,16 +637,16 @@ async function evidence(env, request, actor) {
   return response({evidence:true,order:orderView(updated,actor)});
 }
 
-async function completeOrder(env, row, actor) {
+async function completeOrder(env, row, actor, manualSuccess=false) {
   if(row.status==="completed") return {order:orderView(row,actor)};
   if(!["pending","processing"].includes(row.status)) throw new ApiError(409,"请先将订单恢复到待处理状态。");
-  if(row.recharge_method==="account") {
-    if(!row.evidence_key || !env.BUCKET || !await env.BUCKET.get(row.evidence_key)) throw new ApiError(400,"上号充值完成前必须上传交付截图。");
+  if(row.recharge_method==="account" || manualSuccess) {
+    if(!row.evidence_key || !env.BUCKET || !await env.BUCKET.get(row.evidence_key)) throw new ApiError(400,"确认充值成功前必须上传交付截图。");
     await requireActiveActor(env,actor);
     const finished=await env.DB.prepare(
-      "UPDATE vouchers SET status='completed',delivery_status='completed',session_ciphertext=NULL,session_expires_at=NULL,updated_at=? " +
-      "WHERE order_id=? AND status IN ('pending','processing') AND supplier_id IS ? AND evidence_key=? AND "+ACTIVE_ACTOR_SQL+" RETURNING "+ORDER_FIELDS
-    ).bind(new Date().toISOString(),row.order_id,row.supplier_id,row.evidence_key,...actorSqlArgs(actor)).first();
+      "UPDATE vouchers SET status='completed',delivery_status='completed',session_ciphertext=NULL,session_expires_at=NULL,verification_message=?,updated_at=? " +
+      "WHERE order_id=? AND status IN ('pending','processing') AND (delivery_status!='verifying' OR verification_expires_at<=?) AND supplier_id IS ? AND evidence_key=? AND "+ACTIVE_ACTOR_SQL+" RETURNING "+ORDER_FIELDS
+    ).bind(manualSuccess?"供应商已凭交付截图确认充值成功。":null,new Date().toISOString(),row.order_id,new Date().toISOString(),row.supplier_id,row.evidence_key,...actorSqlArgs(actor)).first();
     if(!finished) throw new ApiError(409,"订单状态已有变更，请刷新列表。");
     return {order:orderView(finished,actor)};
   }
@@ -682,13 +682,13 @@ async function completeOrder(env, row, actor) {
   return {order:orderView(changed,actor)};
 }
 
-async function updateOrder(env, { id, status }, actor) {
+async function updateOrder(env, { id, status, manualSuccess }, actor) {
   const db=env.DB;
   if (typeof id !== "string" || !/^GPT-[0-9A-F]{32}$/.test(id)) throw new ApiError(400, "订单编号无效。");
   if (!isStatus(status)) throw new ApiError(400, "请选择有效的订单状态。");
   const current = await managedOrder(db,id,actor);
   if(current.baseline_expires_at>new Date().toISOString()) throw new ApiError(409,"正在记录充值前状态，请稍后重试。");
-  if(status==="completed") return completeOrder(env,current,actor);
+  if(status==="completed") return completeOrder(env,current,actor,manualSuccess===true);
   if(current.delivery_status==="verifying" && current.verification_expires_at>new Date().toISOString()) throw new ApiError(409,"订单正在核验，请稍后重试。");
   if (current.status === status) return { order: orderView(current, actor) };
   if (!TRANSITIONS[current.status].includes(status)) throw new ApiError(409, "此订单当前状态无法执行此操作，请刷新列表。");
@@ -796,6 +796,13 @@ export async function handleApi(request, env) {
     if (path === "/api/admin/update") return response(await updateOrder(env, data,actor));
     if (path === "/api/admin/credential") return response(await getCredential(env, data,actor));
     const hash = await hashCode(data.code);
+    if(path==="/api/orders/confirm") {
+      const row=await getVoucher(env.DB,hash);
+      if(!row.order_id || row.status!=="completed")throw new ApiError(409,"商家完成充值后才能确认到账。");
+      if(data.id!==row.order_id)throw new ApiError(400,"订单不匹配，请重新查询。");
+      await env.DB.prepare("UPDATE vouchers SET customer_confirmed_at=coalesce(customer_confirmed_at,?) WHERE code_hash=? AND order_id=? AND status='completed'").bind(new Date().toISOString(),hash,row.order_id).run();
+      return response({order:orderView(await getVoucher(env.DB,hash))});
+    }
     if (path === "/api/orders/create") return response(await createOrder(env, data, hash));
     if (path === "/api/orders/preview") return response(await previewOrder(env.DB, data, hash));
     const voucher = await getVoucher(env.DB, hash);

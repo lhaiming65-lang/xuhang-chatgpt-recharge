@@ -129,7 +129,7 @@ test("历史库升级、登录信息解析和凭据的有效期与绑定", async
     }), env);
     return { status:res.status, data:await res.json() };
   }
-  assert.equal((await env.DB.prepare("PRAGMA user_version").first()).user_version, 11);
+  assert.equal((await env.DB.prepare("PRAGMA user_version").first()).user_version, 12);
   assert.equal((await post("orders/lookup", { code:oldCode })).data.order.id, oldId);
   assert.equal((await post("orders/create", { code:oldCode, rechargeMethod:"session", email:"legacy@example.com" })).data.order.id, oldId);
   const legacyRow = (await post("admin/orders", {}, true)).data.orders[0];
