@@ -30,7 +30,27 @@ export function openDatabase(filename) {
     if (version < 6) {
       connection.exec(readFileSync(new URL("../server/006_admin.sql", import.meta.url), "utf8"));
       connection.exec("PRAGMA user_version = 6");
-    } else if (version !== 6) {
+    }
+    if (version < 7) {
+      connection.exec(readFileSync(new URL("../server/007_supplier_permissions.sql", import.meta.url), "utf8"));
+      connection.exec("PRAGMA user_version = 7");
+    }
+    if (version < 8) {
+      connection.exec(readFileSync(new URL("../server/008_settlement.sql", import.meta.url), "utf8"));
+      connection.exec("PRAGMA user_version = 8");
+    }
+    if (version < 9) {
+      connection.exec(readFileSync(new URL("../server/009_voucher_admin.sql", import.meta.url), "utf8"));
+      connection.exec("PRAGMA user_version = 9");
+    }
+    if (version < 10) {
+      connection.exec(readFileSync(new URL("../server/010_profit.sql", import.meta.url), "utf8"));
+      connection.exec("PRAGMA user_version = 10");
+    }
+    if (version < 11) {
+      connection.exec(readFileSync(new URL("../server/011_currency.sql", import.meta.url), "utf8"));
+      connection.exec("PRAGMA user_version = 11");
+    } else if (version !== 11) {
       throw new Error("数据库版本高于程序支持的版本");
     }
     connection.exec("COMMIT");

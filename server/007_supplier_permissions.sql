@@ -1,0 +1,1 @@
+ALTER TABLE suppliers ADD COLUMN order_types TEXT NOT NULL DEFAULT '[]';

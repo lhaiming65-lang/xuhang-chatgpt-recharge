@@ -116,3 +116,16 @@ test("管理员在异步订阅核验期间退出后不能提交完成",async t =
   env.verifySubscription = async ()=>({active:true,plan:"ChatGPT Plus"});
   assert.equal((await post("admin/update",{id:order.id,status:"completed"},nextToken)).data.order.status,"completed");
 });
+
+test("管理员修改密码验证旧密码并撤销所有旧会话",async t=>{
+ const {env,post}=setup(t);await initializeAdmin(env,credentials);
+ const first=(await post("admin/login",credentials)).data.token,second=(await post("admin/login",credentials)).data.token;
+ const payload={currentPassword:credentials.password,newPassword:"new synthetic password",confirmPassword:"new synthetic password"};
+ assert.equal((await post("admin/password",payload)).status,401);
+ assert.equal((await post("admin/password",{...payload,currentPassword:"incorrect"},first)).status,400);
+ assert.equal((await post("admin/password",{...payload,confirmPassword:"different"},first)).status,400);
+ assert.equal((await post("admin/password",payload,first)).status,200);
+ for(const token of [first,second])assert.equal((await post("admin/me",{},token)).status,401);
+ assert.equal((await post("admin/login",credentials)).status,401);
+ assert.equal((await post("admin/login",{...credentials,password:payload.newPassword})).status,200);
+});

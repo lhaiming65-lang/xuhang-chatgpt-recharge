@@ -12,11 +12,13 @@
     failed: ["pending"]
   };
   const dateFormat = new Intl.DateTimeFormat("zh-CN", { dateStyle: "short", timeStyle: "short" });
+  let refreshMs = 5000;
   let bearer = "";
   let generation = 0;
   let loadId = 0;
   let cursors = [null];
   let nextCursor = null;
+  let ordersPageSize = 20;
   let selection = null;
   let saving = false;
   let credentialRequest = 0;
@@ -35,6 +37,7 @@
   let resetSupplier;
   let suppliers = [];
   let assigningOrder;
+  let permissionSupplier;
 
   function feedback(id, message = "", error = false) {
     const target = field(id);
@@ -57,12 +60,16 @@
     field("username").value = "";
     field("access-key").value = "";
     if (!supplierMode) {
+  field("admin-password-form")?.reset();
       field("issue-form").reset();
       field("codes").value = "";
       field("codes-summary").textContent = "";
       field("codes-panel").hidden = true;
+      field("inventory-rows")?.replaceChildren();
+      if(field("inventory-search"))field("inventory-search").value="";
       field("supplier-create-form").reset();
       field("suppliers").replaceChildren();
+      field("settlement-dialog")?.close();
       field("supplier-reset-dialog").close();
       field("assign-dialog").close(); suppliers = [];
     }
@@ -187,7 +194,7 @@
         for (const id of ["credential-email-copy", "credential-password-copy", "credential-two-factor-copy", "credential-password-reveal", "credential-two-factor-reveal"]) field(id).disabled = false;
         startTotp(data.twoFactorSecret, request);
       } else {
-        field("credential-value").value = data.accessToken;
+        field("credential-value").value = data.sessionInfo || data.accessToken;
         field("credential-session-fields").hidden = false;
         field("credential-copy").hidden = false;
         field("credential-copy").disabled = false;
@@ -275,6 +282,7 @@
         evidence.addEventListener("click", () => openEvidence(order, false)); list.append(evidence);
       }
       if (!list.children.length) list.textContent = "—";
+      for(const button of list.querySelectorAll?.("button")||[])button.dataset.bulkAction=button.textContent;
       actionCell.append(list);
       row.append(actionCell);
       rows.append(row);
@@ -287,6 +295,7 @@
 
   function pager(loading = false) {
     field("reload").disabled = loading;
+    if(field("orders-page-size"))field("orders-page-size").disabled=loading;
     field("filter").disabled = loading;
     field("method-filter").disabled = loading;
     for (const button of document.querySelectorAll("[data-scope]")) button.disabled = loading;
@@ -300,11 +309,12 @@
 
   function scheduleRefresh() {
     clearTimeout(refreshTimer);
+    if (!refreshMs) return;
     refreshTimer = setTimeout(async () => {
       if (!bearer) return;
       if (!document.hidden) await loadOrders(cursors, "", true);
       if (bearer) scheduleRefresh();
-    }, 5000);
+    }, refreshMs);
   }
 
   async function claimOrder(order, button) {
@@ -470,6 +480,7 @@
       const rows = document.createDocumentFragment();
       for (const supplier of data.suppliers) {
         const row = document.createElement("tr");
+        row.dataset.supplierId=supplier.id;row.dataset.supplierDisabled=String(supplier.disabled);
         cell(row, supplier.name); cell(row, supplier.username); cell(row, supplier.disabled ? "已禁用" : "可登录");
         const actionCell = cell(row, "");
         const reset = document.createElement("button"); reset.type = "button"; reset.className = "row-action"; reset.textContent = "重置密码";
@@ -485,7 +496,19 @@
           catch (error) { if (session === generation) feedback("suppliers-feedback",errorText(error),true); }
           finally { toggle.disabled = false; }
         });
-        const actions = document.createElement("div"); actions.className = "actions"; actions.append(reset,toggle); actionCell.append(actions); rows.append(row);
+        const actions = document.createElement("div"); actions.className = "actions"; const permissions=document.createElement("button");permissions.type="button";permissions.className="row-action";permissions.textContent="订单授权";
+        detail(row.children[2],supplier.orderTypes?.length ? supplier.orderTypes.join("、").replaceAll("session:","Session / ").replaceAll("account:","上号 / ") : "未授权订单类型");
+        permissions.addEventListener("click",()=>{
+          permissionSupplier=supplier;field("permissions-name").textContent=supplier.name;field("permission-options").replaceChildren();
+          for(const method of ["session","account"]) for(const plan of ["ChatGPT Plus","ChatGPT Pro"]) {
+            const label=document.createElement("label"),input=document.createElement("input");input.type="checkbox";input.value=method+":"+plan;input.checked=(supplier.orderTypes||[]).includes(input.value);label.append(input,document.createTextNode(" "+methodNames[method]+" / "+plan));field("permission-options").append(label);
+          }
+          feedback("permissions-feedback");field("permissions-dialog").showModal();
+        });
+        const settlement=document.createElement("button");settlement.type="button";settlement.className="row-action";settlement.textContent="结算配置";
+        settlement.addEventListener("click",()=>openSettlement(supplier));
+        actions.append(reset,toggle,permissions,settlement);
+        for(const button of [reset,toggle,permissions,settlement])button.dataset.bulkAction=button.textContent; actionCell.append(actions); rows.append(row);
       }
       field("suppliers").replaceChildren(rows);
     } catch (error) { if (session === generation) feedback("suppliers-feedback", errorText(error), true); }
@@ -498,7 +521,7 @@
     field("assign-order").textContent = order.id + " · " + order.email;
     const select = field("assign-supplier"); select.replaceChildren();
     const empty = document.createElement("option"); empty.value = ""; empty.textContent = "退回待领取队列"; select.append(empty);
-    for (const supplier of suppliers.filter(item => !item.disabled)) {
+    for (const supplier of suppliers.filter(item => !item.disabled && (item.orderTypes||[]).includes((order.rechargeMethod||"session")+":"+order.plan))) {
       const option = document.createElement("option"); option.value = supplier.id; option.textContent = supplier.name + "（" + supplier.username + "）"; select.append(option);
     }
     select.value = suppliers.some(item => item.id === order.supplierId && !item.disabled) ? order.supplierId : "";
@@ -509,7 +532,7 @@
     if (ordersLoading || !bearer) return;
     ordersLoading = true;
     const request = ++loadId;
-    const payload = { limit: 20, scope: orderScope };
+    const payload = { limit: ordersPageSize, scope: orderScope };
     const filter = field("filter").value;
     if (filter) payload.status = filter;
     const method = field("method-filter").value;
@@ -540,6 +563,13 @@
     }
   }
 
+  for(const id of ["access-key","admin-current-password","admin-new-password","admin-confirm-password"]){
+    const input=field(id),button=field(id+"-toggle");if(!input||!button)continue;
+    const hide=()=>{input.type="password";button.textContent="显示密码";button.setAttribute("aria-pressed","false");};
+    button.addEventListener("click",()=>{const show=input.type==="password";input.type=show?"text":"password";button.textContent=show?"隐藏密码":"显示密码";button.setAttribute("aria-pressed",String(show));});
+    for(const formId of ["login-form","admin-password-form"]){field(formId)?.addEventListener("reset",hide);field(formId)?.addEventListener("submit",hide);}
+    window.addEventListener("pagehide",hide);
+  }
   field("login-form").addEventListener("submit", async (event) => {
     event.preventDefault();
     const username = field("username").value.trim();
@@ -565,7 +595,7 @@
       const identity = await post("me", {}, token);
       if (attempt !== generation) return;
       if (identity.role !== expectedRole) throw new Error("请使用此入口对应的登录身份。");
-      const data = await post("orders", { limit: 20, scope:orderScope }, token);
+      const data = await post("orders", { limit: ordersPageSize, scope:orderScope }, token);
       if (attempt !== generation) return;
       if (!Array.isArray(data.orders)) throw new Error("订单服务响应异常。");
       if (data.role !== expectedRole) throw new Error("请使用此入口对应的登录身份。");
@@ -578,7 +608,7 @@
       field("workspace").hidden = false;
       field("logout").hidden = false;
       field("login-panel").hidden = true;
-      if (!supplierMode) { field("issue-method").focus(); loadSuppliers(); }
+      if (!supplierMode) { field("issue-method").focus(); loadSuppliers(); window.dispatchEvent(new Event("hashchange")); }
       scheduleRefresh();
     } catch (error) {
       if (attempt === generation) feedback("login-feedback", errorText(error), true);
@@ -592,6 +622,7 @@
   });
 
   field("logout").addEventListener("click", () => { const token = bearer; clearSession(); if (token) post("logout", {}, token).catch(() => {}); });
+  field("orders-page-size")?.addEventListener("change",()=>{const size=Number(field("orders-page-size").value);if([1,5,10,15,20,50,100].includes(size)){ordersPageSize=size;nextCursor=null;cursors=[null];loadOrders([null]);}});
   field("filter").addEventListener("change", () => loadOrders([null]));
   field("method-filter").addEventListener("change", () => loadOrders([null]));
   field("reload").addEventListener("click", () => loadOrders());
@@ -683,6 +714,46 @@
       await loadOrders([null], message);
     } catch (error) { if (request === evidenceRequest && session === generation) feedback("evidence-feedback",errorText(error),true); }
     finally { if (request === evidenceRequest && session === generation) setEvidenceBusy(false); }
+  });
+  let settlementSupplier, settlementRequest=0;
+  const money=(cents,currency="CNY")=>(currency==="USD"?"US$":"¥")+(cents/100).toFixed(2);
+  function currencySelect(value="CNY"){const select=document.createElement("select");for(const code of ["CNY","USD"]){const option=document.createElement("option");option.value=code;option.textContent=code;select.append(option);}select.value=value;return select;}
+  async function openSettlement(supplier) {
+    settlementSupplier=supplier;const request=++settlementRequest,session=generation;
+    field("settlement-name").textContent=supplier.name+" · 结算配置";
+    if(!field("settlement-dialog").open) field("settlement-dialog").showModal();
+    for(const id of ["settlement-rates","settlement-days","settlement-records"])field(id).replaceChildren();
+    feedback("settlement-feedback","正在读取…");
+    try {
+      const data=await post("settlements",{action:"list",supplierId:supplier.id});
+      if(request!==settlementRequest||session!==generation||!field("settlement-dialog").open)return;
+      feedback("settlement-feedback");
+      for(const method of ["session","account"]) for(const plan of ["ChatGPT Plus","ChatGPT Pro"]) {
+        const type=method+":"+plan,form=document.createElement("form"),label=document.createElement("label"),input=document.createElement("input"),button=document.createElement("button");
+        label.textContent=methodNames[method]+" / "+plan+" 单笔结算价";input.type="number";input.min="0";input.max="1000000";input.step="0.01";input.required=true;input.placeholder="未配置";const rate=data.rates.find(r=>r.order_type===type);if(rate)input.value=(rate.amount_cents/100).toFixed(2);const currency=currencySelect(rate?.currency);label.append(input);form.append(currency);button.type="submit";button.className="secondary";button.textContent="保存单价";form.append(label,button);
+        form.addEventListener("submit",async event=>{event.preventDefault();button.disabled=true;try{await post("settlements",{action:"rate",supplierId:supplier.id,orderType:type,amount:input.value,currency:currency.value});if(session===generation)feedback("settlement-feedback","单价已保存，仅用于之后完成的订单。");}catch(error){if(session===generation)feedback("settlement-feedback",errorText(error),true);}finally{button.disabled=false;}});field("settlement-rates").append(form);
+      }
+      for(const day of data.days){const row=document.createElement("tr");cell(row,day.business_day+" / "+day.currency);cell(row,day.total+" / "+day.unpriced);cell(row,money(day.earned,day.currency));cell(row,money(day.paid,day.currency));cell(row,money(day.due,day.currency));const action=cell(row,"");if(day.due>0){const input=document.createElement("input"),button=document.createElement("button");input.placeholder="外部付款流水号";input.maxLength=200;button.type="button";button.textContent="登记已付款";button.className="secondary";button.addEventListener("click",async()=>{if(!input.value.trim()){feedback("settlement-feedback","请填写外部付款流水号。",true);return;}if(!window.confirm("确认已支付 "+day.business_day+" 的待付金额 "+money(day.due,day.currency)+"？"))return;button.disabled=true;try{await post("settlements",{action:"pay",supplierId:supplier.id,day:day.business_day,expectedDue:day.due,currency:day.currency,reference:input.value});if(session===generation)await openSettlement(supplier);}catch(error){if(session===generation)feedback("settlement-feedback",errorText(error),true);}finally{button.disabled=false;}});action.append(input,button);}field("settlement-days").append(row);}
+      if(!data.days.length){const row=document.createElement("tr");cell(row,"暂无已完成订单");field("settlement-days").append(row);}
+      for(const record of data.records){const row=document.createElement("tr");cell(row,record.order_id);cell(row,record.order_type);cell(row,record.business_day);cell(row,record.amount_cents===null?"待定价":money(record.amount_cents,record.currency));cell(row,record.paid_at?record.payment_reference+" · "+dateFormat.format(new Date(record.paid_at)):"未付款");field("settlement-records").append(row);}
+    }catch(error){if(session===generation)feedback("settlement-feedback",errorText(error),true);}
+  }
+  field("settlement-close")?.addEventListener("click",()=>{settlementRequest++;field("settlement-dialog").close();});
+      async function loadPricing(){if(!bearer)return;const session=generation;feedback("pricing-feedback","正在加载价格配置…");try{const data=await post("pricing",{action:"list"});if(session!==generation)return;feedback("pricing-feedback");field("pricing-forms").replaceChildren();for(const method of ["session","account"])for(const plan of ["ChatGPT Plus","ChatGPT Pro"]){const type=method+":"+plan,rate=data.pricing.find(r=>r.order_type===type),form=document.createElement("form"),title=document.createElement("h4");title.textContent=methodNames[method]+" / "+plan;form.append(title);const currency=currencySelect(rate?.currency);form.append(currency);const inputs=[];for(const [name,value]of [["单笔销售价格",rate?.sale_cents],["其他单笔成本",rate?.extra_cost_cents]]){const label=document.createElement("label"),input=document.createElement("input");label.textContent=name;input.type="number";input.min="0";input.max="1000000";input.step="0.01";input.required=true;input.placeholder="未配置";if(value!==undefined)input.value=(value/100).toFixed(2);label.append(input);form.append(label);inputs.push(input);}const button=document.createElement("button");button.type="submit";button.className="secondary";button.textContent="保存价格配置";form.append(button);form.addEventListener("submit",async event=>{event.preventDefault();button.disabled=true;try{await post("pricing",{action:"save",orderType:type,sale:inputs[0].value,extraCost:inputs[1].value,currency:currency.value});if(session===generation)feedback("pricing-feedback","配置已保存，仅影响之后完成的订单。");}catch(error){if(session===generation)feedback("pricing-feedback",errorText(error),true);}finally{button.disabled=false;}});field("pricing-forms").append(form);}}catch(error){if(session===generation)feedback("pricing-feedback",errorText(error),true);}}
+  field("pricing-load")?.addEventListener("click",loadPricing);
+  field("admin-password-form")?.addEventListener("submit",async event=>{
+    event.preventDefault();const session=generation,button=field("admin-password-save");if(button.disabled)return;
+    if(field("admin-new-password").value!==field("admin-confirm-password").value){feedback("admin-password-feedback","两次输入的新密码不一致。",true);return;}
+    button.disabled=true;feedback("admin-password-feedback");
+    try{await post("password",{currentPassword:field("admin-current-password").value,newPassword:field("admin-new-password").value,confirmPassword:field("admin-confirm-password").value});if(session===generation){field("admin-password-form").reset();clearSession();feedback("login-feedback","密码已修改，请使用新密码重新登录。");}}
+    catch(error){if(session===generation)feedback("admin-password-feedback",errorText(error),true);}
+    finally{button.disabled=false;}
+  });
+  field("permissions-cancel")?.addEventListener("click",()=>field("permissions-dialog").close());
+  field("permissions-form")?.addEventListener("submit",async event=>{
+    event.preventDefault();if(!permissionSupplier)return;const session=generation;field("permissions-save").disabled=true;
+    try {await post("suppliers",{action:"permissions",id:permissionSupplier.id,orderTypes:[...field("permission-options").querySelectorAll("input:checked")].map(input=>input.value)});if(session===generation){field("permissions-dialog").close();await loadSuppliers();feedback("suppliers-feedback","授权已保存。");}}
+    catch(error){if(session===generation)feedback("permissions-feedback",errorText(error),true);}finally{field("permissions-save").disabled=false;}
   });
   field("suppliers-reload")?.addEventListener("click", loadSuppliers);
   field("supplier-create-form")?.addEventListener("submit", async event => {
@@ -830,17 +901,98 @@
     window.addEventListener("pagehide", () => clearSession());
     return;
   }
+  if(!supplierMode){
+    const head=document.querySelector(".dashboard-head"),tools=document.createElement("div");tools.className="dashboard-tools";
+    if(head){for(const id of ["sync-state","identity","logout"]){const element=field(id);if(element)tools.append(element);}head.append(tools);}
+    for(const link of document.querySelectorAll(".business-nav a")){link.setAttribute("title",link.textContent.trim());link.addEventListener("click",()=>{if(window.matchMedia("(max-width: 760px)").matches){document.querySelector(".admin-shell")?.classList.remove("sidebar-collapsed");document.querySelector(".sidebar-toggle")?.setAttribute("aria-expanded","false");}});}
+    document.addEventListener("keydown",event=>{if(event.key==="Escape"&&window.matchMedia("(max-width: 760px)").matches){document.querySelector(".admin-shell")?.classList.remove("sidebar-collapsed");document.querySelector(".sidebar-toggle")?.setAttribute("aria-expanded","false");}});
+  }
   document.querySelector(".sidebar-toggle")?.addEventListener("click", (event) => {
     const shell = document.querySelector(".admin-shell");
     if (!shell) return;
     const collapsed = shell.classList.toggle("sidebar-collapsed");
-    event.currentTarget.setAttribute("aria-expanded", String(!collapsed));
+    event.currentTarget.setAttribute("aria-expanded", String(window.matchMedia("(max-width: 760px)").matches ? collapsed : !collapsed));
   });
-  for (const link of document.querySelectorAll(".business-nav a")) {
-    link.addEventListener("click", () => {
-      for (const item of document.querySelectorAll(".business-nav a")) item.classList.remove("active");
-      link.classList.add("active");
+  if (!supplierMode) {
+    let inventoryPage=1, inventoryRequest=0;
+    async function inventory() {
+      if (!bearer) return;
+      const request=++inventoryRequest, session=generation;
+      try {
+        const data=await post("inventory",{page:inventoryPage,pageSize:Number(field("inventory-page-size").value),filter:field("inventory-filter").value,code:field("inventory-search").value.trim()});
+        if(request!==inventoryRequest || session!==generation) return;
+        field("inventory-summary").textContent=`累计 ${data.summary.total} 张 · 未兑换 ${data.summary.unused} 张 · 已兑换 ${data.summary.used} 张`;
+        field("inventory-rows").replaceChildren();
+        for(const record of data.records) {
+          const row=document.createElement("tr");
+          row.dataset.voucherMethod=record.rechargeMethod;row.dataset.voucherPlan=record.plan;row.dataset.voucherHasCode=String(Boolean(record.code));row.dataset.voucherState=record.voidedAt?"voided":record.orderId?"used":"unused";row.dataset.voucherDay=new Date(Date.parse(record.issuedAt)+28800000).toISOString().slice(0,10);row.dataset.voucherReference=record.reference;row.dataset.canVoid=String(!record.orderId&&!record.voidedAt);
+          const codeCell=cell(row,record.code||"历史摘要："+record.reference);codeCell.setAttribute("data-no-i18n","");cell(row,methodNames[record.rechargeMethod]+" / "+record.plan);
+          cell(row,dateFormat.format(new Date(record.issuedAt)));cell(row,record.voidedAt?"已作废":record.orderId ? (names[record.status]||"已兑换")+" / "+record.orderId : "未兑换");
+          const action=cell(row,"");if(!record.orderId&&!record.voidedAt){const button=document.createElement("button");button.type="button";button.className="row-action";button.textContent="作废卡密";button.dataset.bulkAction="作废卡密";button.addEventListener("click",async()=>{if(!window.confirm("确认作废此卡密？作废后不可恢复。"))return;button.disabled=true;try{await post("inventory",{action:"void",reference:record.reference});if(session===generation)await inventory();}catch(error){if(session===generation)field("inventory-feedback").textContent=errorText(error);}finally{button.disabled=false;}});action.append(button);}
+          field("inventory-rows").append(row);
+        }
+        field("inventory-feedback").textContent=data.records.length?"":"暂无卡密，请先生成并保存卡密。";
+        field("inventory-page").textContent="第 "+data.page+" 页";
+        field("inventory-prev").disabled=data.page<=1;field("inventory-next").disabled=!data.hasNext;
+      } catch(error) {if(session===generation) field("inventory-feedback").textContent=errorText(error);}
+    }
+    let analyticsRequest=0;
+    const beijingDay=()=>new Date(Date.now()+28800000).toISOString().slice(0,10);
+    function analyticsRange(days){field("analytics-end").value=beijingDay();field("analytics-start").value=new Date(Date.parse(beijingDay())-(days-1)*86400000).toISOString().slice(0,10);}
+    analyticsRange(7);
+    function analysisTable(id,headers,rows){const table=document.createElement("table"),head=document.createElement("thead"),tr=document.createElement("tr"),body=document.createElement("tbody");for(const text of headers){const th=document.createElement("th");th.textContent=text;tr.append(th);}head.append(tr);for(const values of rows){const row=document.createElement("tr");for(const value of values)cell(row,String(value));body.append(row);}if(!rows.length){const row=document.createElement("tr");cell(row,"所选范围暂无数据");body.append(row);}table.append(head,body);field(id).replaceChildren(table);}
+    async function loadAnalytics(){
+      if(!bearer)return;const request=++analyticsRequest,session=generation;
+      feedback("analytics-feedback","正在读取分析数据…");
+      try{const data=await post("analytics",{start:field("analytics-start").value,end:field("analytics-end").value,currency:field("analytics-currency").value});if(request!==analyticsRequest||session!==generation)return;
+        const o=data.orders,f=data.finance;
+        field("today-profit").replaceChildren();for(const [label,value]of [["今日利润",money(data.todayProfit.profit,data.currency)],["今日销售额（按配置）",money(data.todayProfit.revenue,data.currency)],["今日总成本",money(data.todayProfit.cost,data.currency)],["今日完成订单",data.todayProfit.total],["待补定价订单",data.todayProfit.unpriced]]){const card=document.createElement("div"),span=document.createElement("span"),strong=document.createElement("strong");span.textContent=label;strong.textContent=value;card.append(span,strong);field("today-profit").append(card);}
+
+        field("analytics-kpis").replaceChildren();
+        for(const [label,value] of [["新增订单",o.total],["已完成",o.completed],["完成率",o.total?(o.completed/o.total*100).toFixed(1)+"%":"—"],["失败订单",o.failed],["待处理",o.pending],["处理中",o.processing],["平均交付时长",o.minutes===null?"—":Math.round(o.minutes)+" 分钟"],["供应商结算成本",money(f.earned,data.currency)]]){const card=document.createElement("div"),span=document.createElement("span"),strong=document.createElement("strong");span.textContent=label;strong.textContent=value;card.append(span,strong);field("analytics-kpis").append(card);}
+        const byDay=new Map(data.trend.map(row=>[row.day,row]));const rows=[];for(let day=Date.parse(data.start);day<=Date.parse(data.end);day+=86400000){const date=new Date(day).toISOString().slice(0,10);rows.push(byDay.get(date)||{day:date,created:0,completed:0});}
+        const max=Math.max(1,...rows.map(row=>row.created));field("analytics-trend").replaceChildren();
+        for(const item of rows){const row=document.createElement("div"),label=document.createElement("span"),track=document.createElement("div"),bar=document.createElement("div"),count=document.createElement("span");row.className="trend-row";label.textContent=item.day;track.className="trend-track";bar.className="trend-bar";bar.style.width=(item.created/max*100)+"%";track.append(bar);count.textContent=item.created+" 新增 / "+item.completed+" 已完成";row.append(label,track,count);field("analytics-trend").append(row);}
+        analysisTable("analytics-mix",["渠道 / 套餐","订单数","已完成","失败","完成率"],data.mix.map(r=>[methodNames[r.recharge_method]+" / "+r.plan,r.total,r.completed,r.failed,(r.completed/r.total*100).toFixed(1)+"%"]));
+        analysisTable("analytics-inventory",["渠道 / 套餐","签发","未兑换","已兑换","兑换率"],data.inventory.map(r=>[methodNames[r.recharge_method]+" / "+r.plan,r.total,r.unused,r.used,(r.used/r.total*100).toFixed(1)+"%"]));
+        field("inventory-summary").textContent="当前全量库存，已兑换指已绑定订单。";
+        analysisTable("analytics-suppliers",["供应商","状态","完成量","当前处理中","结算成本"],data.suppliers.map(r=>[r.name,r.disabled?"已禁用":"启用",r.completed,r.active,money(r.earned,data.currency)]));
+        analysisTable("analytics-finance",["指标","数值"],[["所选期间利润",money(data.periodProfit.profit,data.currency)],["期间销售额（按配置）",money(data.periodProfit.revenue,data.currency)],["期间总成本",money(data.periodProfit.cost,data.currency)],["利润待定价订单",data.periodProfit.unpriced],["完成订单",f.completed],["已计价成本",money(f.earned,data.currency)],["已付款",money(f.paid,data.currency)],["待付款",money(f.due,data.currency)],["待定价订单",f.unpriced]]);
+        analysisTable("analytics-alerts",["待办","订单数"],[["待领取",data.alerts.queue],["超过 24 小时未完成",data.alerts.overdue],["凭据已过期的未完成订单",data.alerts.expired],["交付核验未通过",data.alerts.verification]]);
+        feedback("analytics-feedback","更新于 "+dateFormat.format(new Date(data.updatedAt)));
+      }catch(error){if(request===analyticsRequest&&session===generation)feedback("analytics-feedback",errorText(error),true);}
+    }
+    field("analytics-form").addEventListener("submit",event=>{event.preventDefault();loadAnalytics();});
+    field("analytics-week").addEventListener("click",()=>{analyticsRange(7);loadAnalytics();});field("analytics-month").addEventListener("click",()=>{analyticsRange(30);loadAnalytics();});
+    const routes={"#overview":["overview","数据分析"],"#orders-title":["orders","订单管理"],"#issue-title":["vouchers","卡密管理"],"#supplier-title":["suppliers","供应商管理"],"#settings":["settings","系统设置"],"#help":["help","帮助中心"]};
+    function navigate() {
+      const route=routes[location.hash]||routes["#overview"];
+      for(const section of document.querySelectorAll("[data-view]")) section.hidden=section.dataset.view!==route[0];
+      document.querySelector(".page-title h1").textContent=route[1];
+      for(const link of document.querySelectorAll(".business-nav a")) {link.classList.toggle("active",routes[link.getAttribute("href")]?.[0]===route[0]);if(routes[link.getAttribute("href")]?.[0]===route[0]) link.setAttribute("aria-current","page");else link.removeAttribute("aria-current");}
+      if(route[0]==="vouchers") inventory();
+      if(route[0]==="overview") loadAnalytics();
+      if(route[0]==="settings" && bearer)loadPricing();
+    }
+    window.addEventListener("hashchange",navigate);
+    field("login-form").addEventListener("submit",()=>setTimeout(navigate,500));
+    field("inventory-search-form").addEventListener("submit",event=>{event.preventDefault();inventoryPage=1;inventory();});
+    field("inventory-clear").addEventListener("click",()=>{field("inventory-search").value="";field("inventory-filter").value="all";inventoryPage=1;inventory();});
+    field("inventory-refresh").addEventListener("click",inventory);
+    field("inventory-page-size").addEventListener("change",()=>{inventoryPage=1;inventory();});
+    field("inventory-filter").addEventListener("change",()=>{inventoryPage=1;inventory();});
+    field("inventory-prev").addEventListener("click",()=>{if(inventoryPage>1)inventoryPage--;inventory();});
+    field("inventory-next").addEventListener("click",()=>{inventoryPage++;inventory();});
+    field("issue-form").addEventListener("submit",()=>setTimeout(inventory,1000));
+    try {const stored=localStorage.getItem("xuhang-refresh");if(["0","5","15","30"].includes(stored)) refreshMs=Number(stored)*1000;} catch {}
+    field("refresh-seconds").value=String(refreshMs/1000);
+    field("preferences-form").addEventListener("submit",event=>{
+      event.preventDefault();refreshMs=Number(field("refresh-seconds").value)*1000;
+      try {localStorage.setItem("xuhang-refresh",String(refreshMs/1000));field("preferences-feedback").textContent="设置已保存。";} catch {field("preferences-feedback").textContent="已应用本次设置，浏览器禁止持久保存。";}
+      field("sync-state").textContent=refreshMs?"每 "+refreshMs/1000+" 秒同步订单":"已关闭自动同步，可手动刷新";scheduleRefresh();
     });
+    window.XuhangBulk?.({post,refreshInventory:inventory,refreshSuppliers:loadSuppliers});
+    navigate();
   }
   window.addEventListener("pagehide", () => clearSession());
 })();

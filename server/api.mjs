@@ -1,3 +1,4 @@
+import { analytics } from "./analytics.mjs";
 const PLANS = new Set(["ChatGPT Plus", "ChatGPT Pro"]);
 const ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 const BASELINE_UNAVAILABLE_MESSAGE = "充值前状态暂未核实，不影响查看 Session；自动确认完成仍需核验。";
@@ -16,7 +17,7 @@ const ROUTES = new Set([
   "/api/admin/vouchers", "/api/admin/orders", "/api/admin/update", "/api/admin/credential",
   "/api/admin/me", "/api/admin/suppliers", "/api/admin/claim", "/api/admin/assign", "/api/admin/evidence",
   "/api/supplier/login", "/api/admin/logout",
-  "/api/admin/baseline", "/api/admin/login",
+  "/api/admin/pricing", "/api/admin/password", "/api/admin/analytics", "/api/admin/settlements", "/api/admin/baseline", "/api/admin/login", "/api/admin/inventory",
 ]);
 const ACTIVE_ACTOR_SQL = "((?='root' AND EXISTS (SELECT 1 FROM admin_sessions ads JOIN administrators a ON a.id=ads.admin_id " +
   "WHERE ads.token_hash=? AND ads.expires_at>? AND ads.password_version=a.password_salt)) " +
@@ -190,6 +191,9 @@ async function manageSuppliers(env, data, actor) {
     const created=await env.DB.prepare("INSERT INTO suppliers(id,username,name,password_hash,password_salt,created_at) VALUES (?,?,?,?,?,?) ON CONFLICT(username) DO NOTHING RETURNING id")
       .bind("SUP-"+crypto.randomUUID(),username,name,hash,salt,new Date().toISOString()).first();
     if (!created) throw new ApiError(409,"供应商用户名已存在。");
+  } else if(data.action==="permissions") {
+    if(typeof data.id!=="string" || !Array.isArray(data.orderTypes) || data.orderTypes.some(t=>!["session:ChatGPT Plus","session:ChatGPT Pro","account:ChatGPT Plus","account:ChatGPT Pro"].includes(t))) throw new ApiError(400,"订单类型无效。");
+    if(!await env.DB.prepare("UPDATE suppliers SET order_types=? WHERE id=? RETURNING id").bind(JSON.stringify([...new Set(data.orderTypes)]),data.id).first()) throw new ApiError(404,"供应商不存在。");
   } else if (["disable","enable","resetPassword"].includes(data.action)) {
     if (typeof data.id!=="string") throw new ApiError(400,"供应商编号无效。");
     let changed;
@@ -203,8 +207,8 @@ async function manageSuppliers(env, data, actor) {
     if (!changed) throw new ApiError(404,"未找到此供应商。");
     if (data.action!=="enable") await env.DB.prepare("DELETE FROM supplier_sessions WHERE supplier_id=?").bind(data.id).run();
   } else if (data.action!=="list") throw new ApiError(400,"请选择有效的供应商操作。");
-  const rows=await env.DB.prepare("SELECT id,username,name,disabled,created_at FROM suppliers ORDER BY created_at DESC,id DESC").all();
-  return {suppliers:rows.results.map(row=>({id:row.id,username:row.username,name:row.name,disabled:Boolean(row.disabled),createdAt:row.created_at}))};
+  const rows=await env.DB.prepare("SELECT id,username,name,disabled,created_at,order_types FROM suppliers ORDER BY created_at DESC,id DESC").all();
+  return {suppliers:rows.results.map(row=>({id:row.id,username:row.username,name:row.name,disabled:Boolean(row.disabled),createdAt:row.created_at,orderTypes:JSON.parse(row.order_types)}))};
 }
 
 function generateCode() {
@@ -296,7 +300,7 @@ function readCredentialInput(data) {
   const method = rechargeMethod(data.rechargeMethod);
   if (method === "session") {
     const session = readSession(data);
-    return { method, email: session.email, plaintext: session.token, expiresAt: session.expiresAt };
+    return { method, email: session.email, plaintext: data.sessionInfo, expiresAt: session.expiresAt };
   }
   if (data.consent !== true) throw new ApiError(400, "请确认授权商家使用账号、密码和 2FA 密钥处理本次充值订单。");
   const account = data.account;
@@ -370,22 +374,23 @@ function orderView(row, actor = null) {
   };
 }
 
-async function issueVouchers(db, { plan, count, rechargeMethod: selectedMethod }) {
+async function issueVouchers(env, { plan, count, rechargeMethod: selectedMethod }) {
+  const db=env.DB;
   const method = rechargeMethod(selectedMethod);
   if (!PLANS.has(plan)) throw new ApiError(400, "请选择有效套餐。");
   if (!Number.isInteger(count) || count < 1 || count > 100) throw new ApiError(400, "每次可生成 1 至 100 张卡密。");
   const codes = Array.from({ length: count }, generateCode);
   const hashes = await Promise.all(codes.map(hashCode));
-  await db.prepare(
-    "INSERT INTO vouchers(code_hash,plan,issued_at,recharge_method) SELECT value,?,?,? FROM json_each(?)"
-  ).bind(plan, new Date().toISOString(), method, JSON.stringify(hashes)).run();
+  const records=await Promise.all(codes.map(async(code,index)=>({hash:hashes[index],cipher:await encryptCredential(env,"voucher:"+hashes[index],code)})));
+  await db.prepare("INSERT INTO vouchers(code_hash,plan,issued_at,recharge_method,code_ciphertext) SELECT json_extract(value,'$.hash'),?,?,?,json_extract(value,'$.cipher') FROM json_each(?)").bind(plan,new Date().toISOString(),method,JSON.stringify(records)).run();
   return { codes, plan, rechargeMethod: method };
 }
 
 async function getVoucher(db, hash) {
-  const voucher = await db.prepare("SELECT " + ORDER_FIELDS + " FROM vouchers WHERE code_hash=?")
+  const voucher = await db.prepare("SELECT " + ORDER_FIELDS + ",voided_at FROM vouchers WHERE code_hash=?")
     .bind(hash).first();
   if (!voucher) throw new ApiError(404, "未找到此卡密，请核对后重试。");
+  if(voucher.voided_at) throw new ApiError(410,"此卡密已作废，无法使用。");
   return voucher;
 }
 
@@ -409,7 +414,7 @@ async function createOrder(env, data, hash) {
   // The conditional update reserves the voucher and records the order in a single write.
   const row = await db.prepare(
     "UPDATE vouchers SET order_id=?,account_email=?,status='pending',created_at=?,updated_at=?,session_ciphertext=?,session_expires_at=? " +
-    "WHERE code_hash=? AND recharge_method=? AND order_id IS NULL RETURNING " + ORDER_FIELDS
+    "WHERE code_hash=? AND recharge_method=? AND order_id IS NULL AND voided_at IS NULL RETURNING " + ORDER_FIELDS
   ).bind(id, credential.email, now, now, encrypted, credential.expiresAt, hash, credential.method).first();
   if (row) return { order: orderView(row) };
   const existing = await getVoucher(db, hash);
@@ -453,7 +458,8 @@ async function getCredential(env, { id }, actor) {
       twoFactorSecret: account.twoFactorSecret, expiresAt: row.session_expires_at,
     };
   }
-  return { rechargeMethod: "session", accessToken: plaintext, expiresAt: row.session_expires_at };
+  let accessToken=plaintext;try{const parsed=JSON.parse(plaintext);if(parsed && typeof parsed.accessToken==="string")accessToken=parsed.accessToken;}catch{}
+  return { rechargeMethod: "session", sessionInfo:plaintext, accessToken, expiresAt: row.session_expires_at };
 }
 
 function isStatus(value) {
@@ -466,8 +472,8 @@ async function listOrders(db, { status, rechargeMethod: method, limit = 100, cur
   const args = [];
   if (!["all","queue","mine"].includes(scope)) throw new ApiError(400,"订单范围无效。");
   if (actor.role==="supplier") {
-    where.push("(supplier_id=? OR (supplier_id IS NULL AND status='pending'))");
-    args.push(actor.supplierId);
+    where.push("(supplier_id=? OR (supplier_id IS NULL AND status='pending' AND EXISTS (SELECT 1 FROM suppliers s,json_each(s.order_types) p WHERE s.id=? AND s.disabled=0 AND p.value=vouchers.recharge_method||':'||vouchers.plan)))");
+    args.push(actor.supplierId,actor.supplierId);
   }
   if (scope==="queue") where.push("supplier_id IS NULL AND status='pending'");
   if (scope==="mine") { where.push("supplier_id=?");args.push(actor.supplierId); }
@@ -497,8 +503,8 @@ async function listOrders(db, { status, rechargeMethod: method, limit = 100, cur
     "coalesce(sum(status='completed'),0) AS completed,coalesce(sum(status='failed'),0) AS failed,"+
     "coalesce(sum(delivery_status='verifying'),0) AS verifying,coalesce(sum(supplier_id IS NULL AND status='pending'),0) AS queue,"+
     "coalesce(sum(supplier_id=?),0) AS mine FROM vouchers WHERE order_id IS NOT NULL " +
-    "AND (? IS NULL OR supplier_id=? OR (supplier_id IS NULL AND status='pending'))"
-  ).bind(actor.supplierId,actor.supplierId,actor.supplierId).first();
+    "AND (? IS NULL OR supplier_id=? OR (supplier_id IS NULL AND status='pending' AND EXISTS (SELECT 1 FROM suppliers s,json_each(s.order_types) p WHERE s.id=? AND s.disabled=0 AND p.value=vouchers.recharge_method||':'||vouchers.plan)))"
+  ).bind(actor.supplierId,actor.supplierId,actor.supplierId,actor.supplierId).first();
   return { orders, nextCursor: result.results.length > limit ? last.createdAt + "/" + last.id : null, counts:countRow,role:actor.role,supplierId:actor.supplierId };
 }
 
@@ -519,7 +525,7 @@ async function claimOrder(env,{id},actor) {
   if (typeof id!=="string") throw new ApiError(400,"订单编号无效。");
   const row=await env.DB.prepare(
     "UPDATE vouchers SET supplier_id=?,status='processing',updated_at=? WHERE order_id=? AND supplier_id IS NULL AND status='pending' " +
-    "AND EXISTS (SELECT 1 FROM suppliers WHERE id=? AND disabled=0) RETURNING "+ORDER_FIELDS
+    "AND EXISTS (SELECT 1 FROM suppliers s,json_each(s.order_types) p WHERE s.id=? AND s.disabled=0 AND p.value=vouchers.recharge_method||':'||vouchers.plan) RETURNING "+ORDER_FIELDS
   ).bind(actor.supplierId,new Date().toISOString(),id,actor.supplierId).first();
   if (!row) throw new ApiError(409,"此订单已被领取或状态已有变更。");
   return {order:orderView(row,actor)};
@@ -529,7 +535,7 @@ async function assignOrder(env,{id,supplierId},actor) {
   requireRoot(actor);
   const row=await managedOrder(env.DB,id,actor);
   if (supplierId!==null && typeof supplierId!=="string") throw new ApiError(400,"请选择供应商或取消指派。");
-  if (supplierId && !await env.DB.prepare("SELECT id FROM suppliers WHERE id=? AND disabled=0").bind(supplierId).first()) throw new ApiError(400,"供应商不存在或已禁用。");
+  if (supplierId && !await env.DB.prepare("SELECT s.id FROM suppliers s,json_each(s.order_types) p WHERE s.id=? AND s.disabled=0 AND p.value=?").bind(supplierId,row.recharge_method+":"+row.plan).first()) throw new ApiError(400,"供应商不存在、已禁用或未获此类型授权。");
   const updated=await env.DB.prepare(
     "UPDATE vouchers SET supplier_id=?,status=?,updated_at=? WHERE order_id=? AND status IN ('pending','processing','failed') " +
     "AND (delivery_status!='verifying' OR verification_expires_at<=?) AND (baseline_token IS NULL OR baseline_expires_at<=?) AND supplier_id IS ? RETURNING "+ORDER_FIELDS
@@ -701,6 +707,8 @@ export async function handleApi(request, env) {
     if (request.method !== "POST" && !(path==="/api/admin/evidence" && request.method==="GET")) throw new ApiError(405, "请使用 POST 提交。");
     if (!env.DB) throw new ApiError(503, "数据库暂未连接，请稍后重试。");
     const actor=path.startsWith("/api/admin/") && path!=="/api/admin/login"?await requireAdmin(request,env):null;
+    // Supplier sessions may use only explicitly shared order-workflow routes.
+    if(actor?.role==="supplier" && !new Set(["/api/admin/me","/api/admin/logout","/api/admin/orders","/api/admin/claim","/api/admin/baseline","/api/admin/update","/api/admin/credential","/api/admin/evidence"]).has(path)) requireRoot(actor);
     if(path==="/api/admin/evidence") return await evidence(env,request,actor);
     const data = await readData(request);
     await env.DB.prepare(
@@ -714,11 +722,76 @@ export async function handleApi(request, env) {
       await env.DB.prepare("DELETE FROM " + sessions + " WHERE token_hash=?").bind(actor.tokenHash).run();
       return response({ok:true});
     }
+    if(path==="/api/admin/inventory") {
+      requireRoot(actor);
+      if(data.action==="void") {
+        if(typeof data.reference!=="string" || !/^[a-f0-9]{64}$/.test(data.reference))throw new ApiError(400,"卡密编号无效。");
+        const changed=await env.DB.prepare("UPDATE vouchers SET voided_at=? WHERE code_hash=? AND order_id IS NULL AND voided_at IS NULL RETURNING code_hash").bind(new Date().toISOString(),data.reference).first();
+        if(!changed)throw new ApiError(409,"卡密不存在、已兑换或已作废。");
+      } else if(data.action && data.action!=="list") throw new ApiError(400,"卡密操作无效。");
+      const page=Number.isSafeInteger(data.page)&&data.page>0?Math.min(data.page,100000):1;
+      const pageSize=data.pageSize===undefined?50:data.pageSize;
+      if(![1,5,10,15,20,50,100].includes(pageSize))throw new ApiError(400,"每页数量无效。");
+      const conditions=[],args=[];
+      if(data.filter==="used")conditions.push("order_id IS NOT NULL");
+      if(data.filter==="unused")conditions.push("order_id IS NULL AND voided_at IS NULL");
+      if(data.filter==="voided")conditions.push("voided_at IS NOT NULL");
+      if(data.code){args.push(await hashCode(data.code));conditions.push("code_hash=?");}
+      const where=conditions.length?" WHERE "+conditions.join(" AND "):"";
+      const summary=await env.DB.prepare("SELECT count(*) AS total,coalesce(sum(order_id IS NULL AND voided_at IS NULL),0) AS unused,coalesce(sum(order_id IS NOT NULL),0) AS used,coalesce(sum(voided_at IS NOT NULL),0) AS voided FROM vouchers").first();
+      const records=await env.DB.prepare("SELECT code_hash,code_ciphertext,voided_at,plan,recharge_method,issued_at,order_id,status FROM vouchers"+where+" ORDER BY issued_at DESC,code_hash DESC LIMIT ? OFFSET ?").bind(...args,pageSize+1,(page-1)*pageSize).all();
+      const output=await Promise.all(records.results.slice(0,pageSize).map(async r=>({reference:r.code_hash,code:r.code_ciphertext?await decryptCredential(env,"voucher:"+r.code_hash,r.code_ciphertext):null,voidedAt:r.voided_at,plan:r.plan,rechargeMethod:r.recharge_method,issuedAt:r.issued_at,orderId:r.order_id,status:r.status})));
+      return response({summary,page,pageSize,hasNext:records.results.length>pageSize,records:output});
+    }
+    if(path==="/api/admin/pricing") {
+      requireRoot(actor);
+      if(data.action==="save") {
+        const currency=data.currency??"CNY";if(!["CNY","USD"].includes(currency))throw new ApiError(400,"币种无效。");
+        if(!["session:ChatGPT Plus","session:ChatGPT Pro","account:ChatGPT Plus","account:ChatGPT Pro"].includes(data.orderType))throw new ApiError(400,"订单类型无效。");
+        const amounts=[data.sale,data.extraCost];
+        if(amounts.some(v=>typeof v!=="string"||!/^\d{1,7}(\.\d{1,2})?$/.test(v)||Number(v)>1000000))throw new ApiError(400,"请输入有效金额，最多两位小数。");
+        await env.DB.prepare("INSERT INTO product_pricing(order_type,sale_cents,extra_cost_cents,currency) VALUES(?,?,?,?) ON CONFLICT(order_type) DO UPDATE SET sale_cents=excluded.sale_cents,extra_cost_cents=excluded.extra_cost_cents,currency=excluded.currency").bind(data.orderType,Math.round(Number(data.sale)*100),Math.round(Number(data.extraCost)*100),currency).run();
+      }else if(data.action!=="list")throw new ApiError(400,"操作无效。");
+      return response({pricing:(await env.DB.prepare("SELECT * FROM product_pricing ORDER BY order_type").all()).results});
+    }
+    if(path==="/api/admin/password") {
+      requireRoot(actor);
+      if(typeof data.currentPassword!=="string" || data.currentPassword.length>128 || typeof data.newPassword!=="string" || data.newPassword.length<10 || data.newPassword.length>128)throw new ApiError(400,"请输入当前密码，新密码需要 10 至 128 个字符。");
+      if(data.newPassword!==data.confirmPassword)throw new ApiError(400,"两次输入的新密码不一致。");
+      await limitLoginAttempts(env,request,"root-password","password-change:");
+      const admin=await env.DB.prepare("SELECT password_hash,password_salt FROM administrators WHERE id='root'").first();
+      if(await passwordHash(data.currentPassword,admin.password_salt)!==admin.password_hash)throw new ApiError(400,"当前密码不正确。");
+      if(data.currentPassword===data.newPassword)throw new ApiError(400,"新密码不能与当前密码相同。");
+      const salt=base64(crypto.getRandomValues(new Uint8Array(16))),hash=await passwordHash(data.newPassword,salt);
+      const changed=await env.DB.prepare("UPDATE administrators SET password_hash=?,password_salt=? WHERE id='root' AND password_salt=? AND "+ACTIVE_ACTOR_SQL+" RETURNING id").bind(hash,salt,admin.password_salt,...actorSqlArgs(actor)).first();
+      if(!changed)throw new ApiError(409,"登录状态或密码已变更，请重新登录。");
+      return response({ok:true});
+    }
+    if(path==="/api/admin/analytics") {requireRoot(actor);const result=await analytics(env.DB,data);if(!result)throw new ApiError(400,"请选择有效日期范围，跨度最多 366 天。");return response(result);}
+    if(path==="/api/admin/settlements") {
+      requireRoot(actor);
+      if(typeof data.supplierId!=="string" || !await env.DB.prepare("SELECT id FROM suppliers WHERE id=?").bind(data.supplierId).first()) throw new ApiError(400,"供应商无效。");
+      const types=["session:ChatGPT Plus","session:ChatGPT Pro","account:ChatGPT Plus","account:ChatGPT Pro"];
+      const currency=data.currency??"CNY";if(!["CNY","USD"].includes(currency))throw new ApiError(400,"币种无效。");
+      if(data.action==="rate") {
+        if(!types.includes(data.orderType) || typeof data.amount!=="string" || !/^\d{1,7}(\.\d{1,2})?$/.test(data.amount)) throw new ApiError(400,"请输入有效的人民币单价，最多两位小数。");
+        const cents=Math.round(Number(data.amount)*100);if(cents>100000000) throw new ApiError(400,"单价超出范围。");
+        await env.DB.prepare("INSERT INTO supplier_rates(supplier_id,order_type,amount_cents,currency) VALUES(?,?,?,?) ON CONFLICT(supplier_id,order_type) DO UPDATE SET amount_cents=excluded.amount_cents,currency=excluded.currency").bind(data.supplierId,data.orderType,cents,currency).run();
+      } else if(data.action==="pay") {
+        if((!Number.isSafeInteger(data.expectedDue)||data.expectedDue<=0) || typeof data.day!=="string" || !/^\d{4}-\d{2}-\d{2}$/.test(data.day) || typeof data.reference!=="string" || !data.reference.trim() || data.reference.length>200) throw new ApiError(400,"请选择结算日期并填写付款流水号。");
+        const result=await env.DB.prepare("UPDATE supplier_earnings SET paid_at=?,payment_reference=? WHERE supplier_id=? AND business_day=? AND amount_cents IS NOT NULL AND paid_at IS NULL AND currency=? AND (SELECT coalesce(sum(e.amount_cents),0) FROM supplier_earnings e WHERE e.supplier_id=? AND e.business_day=? AND e.paid_at IS NULL AND e.currency=?)=? RETURNING order_id").bind(new Date().toISOString(),data.reference.trim(),data.supplierId,data.day,currency,data.supplierId,data.day,currency,data.expectedDue).all();
+        if(!result.results.length) throw new ApiError(409,"没有可登记的未付款订单。");
+      } else if(data.action!=="list") throw new ApiError(400,"结算操作无效。");
+      const rates=await env.DB.prepare("SELECT order_type,amount_cents,currency FROM supplier_rates WHERE supplier_id=?").bind(data.supplierId).all();
+      const days=await env.DB.prepare("SELECT business_day,currency,count(*) AS total,sum(amount_cents IS NULL) AS unpriced,coalesce(sum(amount_cents),0) AS earned,coalesce(sum(CASE WHEN paid_at IS NOT NULL THEN amount_cents ELSE 0 END),0) AS paid,coalesce(sum(CASE WHEN paid_at IS NULL THEN amount_cents ELSE 0 END),0) AS due FROM supplier_earnings WHERE supplier_id=? GROUP BY business_day,currency ORDER BY business_day DESC,currency").bind(data.supplierId).all();
+      const records=await env.DB.prepare("SELECT * FROM supplier_earnings WHERE supplier_id=? ORDER BY completed_at DESC LIMIT 200").bind(data.supplierId).all();
+      return response({rates:rates.results,days:days.results,records:records.results});
+    }
     if(path==="/api/admin/suppliers") return response(await manageSuppliers(env,data,actor));
     if(path==="/api/admin/claim") return response(await claimOrder(env,data,actor));
     if(path==="/api/admin/assign") return response(await assignOrder(env,data,actor));
     if(path==="/api/admin/baseline") return response(await recordBaseline(env,data,actor));
-    if (path === "/api/admin/vouchers") {requireRoot(actor);return response(await issueVouchers(env.DB, data), 201);}
+    if (path === "/api/admin/vouchers") {requireRoot(actor);return response(await issueVouchers(env, data), 201);}
     if (path === "/api/admin/orders") return response(await listOrders(env.DB, data,actor));
     if (path === "/api/admin/update") return response(await updateOrder(env, data,actor));
     if (path === "/api/admin/credential") return response(await getCredential(env, data,actor));

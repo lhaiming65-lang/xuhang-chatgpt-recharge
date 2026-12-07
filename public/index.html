@@ -9,6 +9,9 @@
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/site.css">
   <script src="/site.js" type="module"></script>
+  <script src="/translations.js" defer></script>
+  <script src="/i18n.js" defer></script>
+  <link rel="stylesheet" href="/responsive.css">
 </head>
 <body>
   <svg class="sprite" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -80,11 +83,10 @@
                   <a href="https://chatgpt.com/api/auth/session" target="_blank" rel="noopener noreferrer">获取登录信息</a>
                 </div>
               </div>
-              <textarea id="session-info" rows="5" maxlength="48000" placeholder="请粘贴官方页面的全部登录信息，或 Access Token" aria-describedby="session-hint session-disclosure" autocomplete="off" spellcheck="false" autocapitalize="off" required></textarea>
+              <textarea id="session-info" rows="5" maxlength="48000" placeholder="请粘贴官方页面的全部登录信息，或 Access Token" aria-describedby="session-hint" autocomplete="off" spellcheck="false" autocapitalize="off" required></textarea>
               <p class="field-help" id="session-hint">先登录需要充值的账号，再打开「获取登录信息」，复制页面内容到此处。</p>
-              <p class="session-disclosure" id="session-disclosure">登录凭据具有账号访问权限。核对时会将其发送到本站识别账号，确认订单后供供应商处理本次充值。本站还会将 Session 提交给 <a href="https://cat.freespaces.app/" target="_blank" rel="noopener noreferrer">cat.freespaces.app 订阅查询服务</a>，核对充值前后的会员套餐和到期时间。登录凭据加密暂存，供应商最多可读取 24 小时，订单完成后删除。</p>
             </div>
-            <label class="consent-label"><input id="session-consent" type="checkbox" required><span>我确认有权操作此账号，授权供应商使用登录凭据处理这笔充值，并同意本站将 Session 提交给 cat.freespaces.app 订阅查询服务核对充值前后状态。</span></label>
+            <label class="consent-label"><input id="session-consent" type="checkbox" required><span>我确认有权操作此账号，并授权处理本次充值。</span></label>
             <p class="error" id="verify-error" aria-live="polite"></p>
             <button class="primary" type="submit">核对充值信息</button>
           </form>
@@ -121,7 +123,7 @@
       </aside>
     </div>
   </main>
-  <footer><div><span class="foot-brand"><svg><use href="#mark"/></svg>续航</span><span>ChatGPT 充值中心</span></div><a href="/admin">商家管理</a></footer>
+  <footer><div><span class="foot-brand"><svg><use href="#mark"/></svg>续航</span><span>ChatGPT 充值中心</span></div></footer>
 
   <dialog id="query-dialog" aria-labelledby="query-title">
     <div class="modal-head"><div class="icon-tile lilac"><svg class="icon"><use href="#lookup"/></svg></div><button type="button" class="close" aria-label="关闭"><svg class="icon"><use href="#close"/></svg></button></div>

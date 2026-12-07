@@ -24,18 +24,49 @@ test("供应商身份、独占领取、凭据隔离、交付截图和订阅核�
   const firstId=created.data.suppliers[0].id;
   const secondCreated=await request("admin/suppliers",{action:"create",username:"supplier_two",name:"供应商二",password:fakePassword});
   const secondId=secondCreated.data.suppliers.find(s=>s.username==="supplier_two").id;
+  assert.deepEqual(secondCreated.data.suppliers.find(s=>s.id===secondId).orderTypes,[]);
+  for(const id of [firstId,secondId]) await request("admin/suppliers",{action:"permissions",id,orderTypes:["session:ChatGPT Plus","session:ChatGPT Pro","account:ChatGPT Plus","account:ChatGPT Pro"]});
   const stored=await env.DB.prepare("SELECT * FROM suppliers WHERE id=?").bind(firstId).first();
   assert(!JSON.stringify(stored).includes(fakePassword));
   assert.equal((await request("supplier/login",{username:"supplier_one",password:"incorrect password"},null)).status,401);
   const first=(await request("supplier/login",{username:"supplier_one",password:fakePassword},null)).data.token;
   const second=(await request("supplier/login",{username:"supplier_two",password:fakePassword},null)).data.token;
   assert.equal((await request("admin/me",{},first)).data.role,"supplier");
+  for(const path of ["admin/analytics","admin/inventory","admin/settlements","admin/assign","admin/suppliers","admin/vouchers"]) {
+    assert.equal((await request(path,{},first)).status,403,path+" rejects supplier session");
+    assert.equal((await request(path,{},null)).status,401,path+" requires authentication");
+  }
+
   assert.equal((await request("admin/vouchers",{plan:"ChatGPT Plus",count:1,rechargeMethod:"account"},first)).status,403);
   assert.equal((await request("admin/suppliers",{action:"list"},first)).status,403);
+  const adminCode=(await request("admin/vouchers",{plan:"ChatGPT Pro",count:1,rechargeMethod:"session"})).data.codes[0];
+  const inventory=(await request("admin/inventory",{code:adminCode})).data;
+  for(const pageSize of [1,5,10,15,20,50,100]){const result=await request("admin/inventory",{pageSize});assert.equal(result.status,200);assert.equal(result.data.pageSize,pageSize);assert(result.data.records.length<=pageSize);}
+  assert.equal((await request("admin/inventory",{pageSize:3})).status,400);
+  assert.equal(inventory.records.length,1);assert.equal(inventory.records[0].code,adminCode);
+  const encryptedCard=await env.DB.prepare("SELECT code_ciphertext FROM vouchers WHERE code_hash=?").bind(inventory.records[0].reference).first();
+  assert(!encryptedCard.code_ciphertext.includes(adminCode));
+  const voidPayload={action:"void",reference:inventory.records[0].reference};
+  assert.equal((await request("admin/inventory",voidPayload,first)).status,403);
+  assert.equal((await request("admin/inventory",voidPayload)).status,200);
+  assert.equal((await request("admin/inventory",voidPayload)).status,409);
+  assert.equal((await request("voucher/check",{code:adminCode,rechargeMethod:"session"},null)).status,410);
+  assert.equal((await request("orders/create",{code:adminCode,rechargeMethod:"session"},null)).status,410);
+  assert.equal((await request("admin/inventory",{code:adminCode,filter:"voided"})).data.records.length,1);
   const accountCards=(await request("admin/vouchers",{plan:"ChatGPT Plus",count:2,rechargeMethod:"account"})).data.codes;
   const sessionCards=(await request("admin/vouchers",{plan:"ChatGPT Plus",count:3,rechargeMethod:"session"})).data.codes;
   const account={email:"synthetic@example.com",password:"fake customer password",twoFactorSecret:"JBSWY3DPEHPK3PXP"};
   const accountOrder=(await request("orders/create",{code:accountCards[0],rechargeMethod:"account",account,consent:true},null)).data.order;
+  await request("admin/suppliers",{action:"permissions",id:firstId,orderTypes:["session:ChatGPT Plus"]});
+  assert.equal((await request("admin/orders",{scope:"queue"},first)).data.orders.length,0);
+  assert.equal((await request("admin/orders",{scope:"queue"},first)).data.counts.queue,0);
+  assert.equal((await request("admin/claim",{id:accountOrder.id},first)).status,409);
+  assert.equal((await request("admin/assign",{id:accountOrder.id,supplierId:firstId})).status,400);
+  assert.equal((await request("admin/suppliers",{action:"permissions",id:firstId,orderTypes:["account:ChatGPT Plus"]},first)).status,403);
+  assert.equal((await request("admin/suppliers",{action:"permissions",id:firstId,orderTypes:["invalid"]})).status,400);
+  await request("admin/suppliers",{action:"permissions",id:firstId,orderTypes:["account:ChatGPT Plus","session:ChatGPT Plus"]});
+  const redeemed=(await request("admin/inventory",{code:accountCards[0]})).data.records[0];
+  assert.equal((await request("admin/inventory",{action:"void",reference:redeemed.reference})).status,409);
   const queue=(await request("admin/orders",{scope:"queue"},first)).data;
   assert.equal(queue.counts.queue,1);
   assert.equal(queue.orders[0].email,"s***@example.com");
@@ -57,7 +88,26 @@ test("供应商身份、独占领取、凭据隔离、交付截图和订阅核�
   assert.equal((await request("admin/evidence?id="+accountOrder.id,{},winner,{image:png})).status,200);
   assert.equal((await request("admin/evidence?id="+accountOrder.id,{},loser,{method:"GET"})).status,403);
   assert.deepEqual((await request("admin/evidence?id="+accountOrder.id,{},winner,{method:"GET"})).data,png);
+  const winnerId=winner===first?firstId:secondId;
+  assert.equal((await request("admin/settlements",{action:"rate",supplierId:winnerId,orderType:"account:ChatGPT Plus",amount:"12.34"},winner)).status,403);
+  assert.equal((await request("admin/settlements",{action:"rate",supplierId:winnerId,orderType:"account:ChatGPT Plus",amount:"12.345"})).status,400);
+  assert.equal((await request("admin/settlements",{action:"rate",supplierId:winnerId,orderType:"account:ChatGPT Plus",amount:"12.34"})).status,200);
   assert.equal((await request("admin/update",{id:accountOrder.id,status:"completed"},winner)).data.order.status,"completed");
+  const ledger=(await request("admin/settlements",{action:"list",supplierId:winnerId})).data;
+  assert.equal(ledger.records[0].amount_cents,1234);
+  assert.equal(ledger.days[0].due,1234);
+  assert.equal(ledger.records[0].business_day,new Date(Date.parse(ledger.records[0].completed_at)+8*3600000).toISOString().slice(0,10));
+  await request("admin/settlements",{action:"rate",supplierId:winnerId,orderType:"account:ChatGPT Plus",amount:"99.00"});
+  await request("admin/update",{id:accountOrder.id,status:"completed"},winner);
+  const unchangedLedger=(await request("admin/settlements",{action:"list",supplierId:winnerId})).data;
+  assert.equal(unchangedLedger.records.length,1);assert.equal(unchangedLedger.days[0].due,1234);
+  const payment={action:"pay",supplierId:winnerId,day:ledger.days[0].business_day,expectedDue:1234,reference:"test-payment-001"};
+  assert.equal((await request("admin/settlements",{...payment,expectedDue:999})).status,409);
+  assert.equal((await request("admin/settlements",payment)).status,200);
+  assert.equal((await request("admin/settlements",payment)).status,409);
+  const paidLedger=(await request("admin/settlements",{action:"list",supplierId:winnerId})).data;
+  assert.equal(paidLedger.days[0].due,0);assert.equal(paidLedger.days[0].paid,1234);
+
   assert.equal((await request("admin/credential",{id:accountOrder.id},winner)).status,409);
   const publicOrder=(await request("orders/lookup",{code:accountCards[0]},null)).data.order;
   assert.equal(publicOrder.hasEvidence,true);

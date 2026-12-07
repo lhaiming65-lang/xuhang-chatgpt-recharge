@@ -101,6 +101,8 @@ function createPage(role = "supplier") {
         result = { token: "synthetic-" + role + "-token", supplier: { name: "测试供应商" }, name: "超级管理员", role };
       } else if (url.endsWith("/me")) {
         result = { role: responseRole, name: responseRole === "root" ? "超级管理员" : "测试供应商" };
+      } else if (url.endsWith("/pricing")) {
+        result = { pricing: [] };
       } else if (url.endsWith("/suppliers")) {
         result = { suppliers: [] };
       } else if (url.endsWith("/vouchers")) {
@@ -427,4 +429,28 @@ test("动态验证码符合 RFC 6238 的 SHA-1 六位结果", async () => {
     crypto: webcrypto, Uint8Array, ArrayBuffer, DataView, BigInt, Date,
   });
   assert.equal(await generate("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ", 59000), "287082");
+});
+
+ test("Supplier navigation excludes administrator and customer portals",()=>{
+ const html=readFileSync(new URL("../public/supplier.html",import.meta.url),"utf8");
+ assert(!html.includes('href="/admin"'));assert(!html.includes('href="/"'));assert(html.includes('id="logout"'));
+ });
+
+test("价格配置在首次登录后即可加载四类表单并保存，不依赖退出登录",async()=>{
+ const page=createPage("root");await page.login();
+ await page.fields["pricing-load"].fire("click");
+ const forms=page.fields["pricing-forms"].children;assert.equal(forms.length,4);
+ const form=forms[0];const sale=form.children[2].children[0],cost=form.children[3].children[0];sale.value="200.00";cost.value="5.00";
+ await form.fire("submit");const saved=page.requests.filter(r=>r.url.endsWith("/pricing")&&r.data.action==="save");assert.equal(saved.length,1);assert.equal(saved[0].data.sale,"200.00");assert.equal(saved[0].data.extraCost,"5.00");
+});
+
+test("订单每页数量切换传递给列表接口并重置到第一页",async()=>{
+ const page=createPage();await page.login();page.fields["orders-page-size"].value="5";
+ await page.fields["orders-page-size"].fire("change");
+ const calls=page.requests.filter(r=>r.url.endsWith("/orders"));assert.equal(calls.at(-1).data.limit,5);assert.equal(calls.at(-1).data.cursor,undefined);
+});
+
+test("登录和修改密码可独立显示隐藏且不更改输入值",async()=>{
+ const page=createPage("root");
+ for(const id of ["access-key","admin-current-password","admin-new-password","admin-confirm-password"]){const input=page.fields[id],button=page.fields[id+"-toggle"];input.type="password";input.value="synthetic-visible-password";await button.fire("click");assert.equal(input.type,"text");assert.equal(input.value,"synthetic-visible-password");await button.fire("click");assert.equal(input.type,"password");assert.equal(input.value,"synthetic-visible-password");}
 });

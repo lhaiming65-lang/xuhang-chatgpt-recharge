@@ -10,13 +10,16 @@
   <link rel="stylesheet" href="/admin.css">
   <link rel="stylesheet" href="/supplier.css">
   <script src="/admin.js" defer></script>
+  <script src="/translations.js" defer></script>
+  <script src="/i18n.js" defer></script>
+  <link rel="stylesheet" href="/responsive.css">
 </head>
 <body data-role="supplier">
   <header class="mast">
     <div class="wrap mast-inner">
-      <a class="brand" href="/" aria-label="续航充值中心"><span class="brand-tile" aria-hidden="true"><svg viewBox="0 0 36 36" width="29" height="29"><path fill="currentColor" d="m5 11 13-7 13 7-13 7-13-7Zm0 7 5.7-3.1 7.3 4 7.3-4L31 18l-13 7-13-7Zm0 7 5.7-3.1 7.3 4 7.3-4L31 25l-13 7-13-7Z"/></svg></span>续航</a>
+      <a class="brand" href="/supplier" aria-label="续航充值中心"><span class="brand-tile" aria-hidden="true"><svg viewBox="0 0 36 36" width="29" height="29"><path fill="currentColor" d="m5 11 13-7 13 7-13 7-13-7Zm0 7 5.7-3.1 7.3 4 7.3-4L31 18l-13 7-13-7Zm0 7 5.7-3.1 7.3 4 7.3-4L31 25l-13 7-13-7Z"/></svg></span>续航</a>
       <span class="divider"></span><span class="mast-title">供应商工作台</span>
-      <nav aria-label="后台导航"><a href="/admin">管理员入口</a><a href="/">充值中心</a><button id="logout" class="quiet" type="button" hidden>退出</button></nav>
+      <nav aria-label="后台导航"><button id="logout" class="quiet" type="button" hidden>退出</button></nav>
     </div>
   </header>
   <main class="wrap">
@@ -26,7 +29,7 @@
       <form id="login-form">
         <label for="username">登录用户名</label><input id="username" autocomplete="username" required maxlength="64">
         <label for="access-key">登录密码</label>
-        <input id="access-key" type="password" autocomplete="current-password" spellcheck="false" required>
+        <div class="password-entry"><input id="access-key" type="password" autocomplete="current-password" spellcheck="false" required><button type="button" class="secondary password-visibility" id="access-key-toggle" data-password-target="access-key" aria-controls="access-key" aria-pressed="false">显示密码</button></div>
         <button id="login" class="primary" type="submit">进入后台</button>
         <p class="feedback" role="status" id="login-feedback"></p>
       </form>
@@ -49,7 +52,7 @@
             <table><thead><tr><th>订单与账号</th><th>套餐与时间</th><th>状态</th><th>操作</th></tr></thead><tbody id="orders"></tbody></table>
           </div>
           <p class="empty" id="empty" hidden>当前筛选条件下没有订单。</p>
-          <div class="pager"><button type="button" id="previous" class="secondary">上一页</button><span id="page-count"></span><button type="button" id="next" class="secondary">下一页</button></div>
+          <div class="pager inventory-pagination"><div class="inventory-page-size"><label for="orders-page-size">每页展示数量</label><select id="orders-page-size"><option value="1">1</option><option value="5">5</option><option value="10">10</option><option value="15">15</option><option value="20" selected>20</option><option value="50">50</option><option value="100">100</option></select></div><div class="inventory-page-controls"><button type="button" id="previous" class="secondary">上一页</button><span id="page-count"></span><button type="button" id="next" class="secondary">下一页</button></div></div>
         </section>
       </div>
     </div>
@@ -66,7 +69,7 @@
     <dl><dt>订单编号</dt><dd id="credential-id"></dd><dt>充值方式</dt><dd id="credential-method"></dd><dt>目标账号</dt><dd id="credential-email"></dd><dt>可读取至</dt><dd id="credential-expiry"></dd></dl>
     <p class="hint" id="credential-note">客户授权该凭据用于本次充值，请仅用于处理此订单。读取后本窗口将在 60 秒内自动关闭并清空。</p>
     <div id="credential-session-fields" hidden>
-      <label for="credential-value">Session 值（Access Token）</label>
+      <label for="credential-value">客户提交的完整 Session</label>
       <textarea id="credential-value" readonly autocomplete="off" spellcheck="false" rows="5"></textarea>
     </div>
     <div id="credential-account-fields" hidden>
